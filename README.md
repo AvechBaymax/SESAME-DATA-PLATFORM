@@ -17,7 +17,8 @@ docker compose --env-file .env -f infrastructure/docker/docker-compose.yml up -d
 ```
 
 The stack: RustFS (object storage), Postgres (Airflow metadata and the Iceberg
-catalog), Kafka, a Spark master and worker, and Airflow.
+catalog), Kafka, a Spark master and worker, the sensor stream
+(`spark-streaming`) and Airflow.
 
 One Dockerfile (`infrastructure/docker/dockerfile`) builds two images that
 share the same extra Spark jars in `/opt/spark/extra-jars`:
@@ -60,6 +61,8 @@ docker exec spark-master /opt/spark/bin/spark-submit \
 | Spark master | http://localhost:8081 |
 | RustFS console | http://localhost:9001 |
 | Kafka (from the host) | localhost:9092 |
+| Sensor stream (Spark UI, Structured Streaming tab) | http://localhost:4040 |
+| Serving database for the web app (Postgres) | localhost:5433, database `sesame` |
 
 The Postgres user and password (`airflow` / `airflow`) and the Airflow admin
 login are local development defaults; production uses separate secrets.
@@ -131,18 +134,41 @@ tests run only where Airflow is installed.
 Spark jobs live in `src/jobs/`, shared Spark code in `src/lakehouse/`, and the
 Airflow DAGs in `dags/`.
 
+The PoC monitors four demo farms spread over Binh Thuan, listed once in
+`DEMO_FARMS` (`src/common/farm.py`). Each sits in a different NASA POWER
+weather cell (about 0.5° x 0.625°, so farms closer together would get the same
+NASA weather) and differs in soil, drainage or sowing date. All are sown in
+the Dong Xuan 2025-26 season:
+
+| Farm | Area | Soil, drainage | Sown | Sensors | Scenario |
+| --- | --- | --- | --- | --- | --- |
+| `BINHTHUAN_01` (11.08, 108.12) | Ham Thuan Bac | loamy sand, good | 15/11/2025 | 2 | reference plot |
+| `BINHTHUAN_02` (11.28, 108.50) | Bac Binh | loamy sand, **poor** | 25/11/2025 | 2 | ponds after heavy rain |
+| `BINHTHUAN_03` (11.10, 107.68) | Tanh Linh | sandy loam, good | 20/12/2025 | 2 | sown late in the window |
+| `BINHTHUAN_04` (10.72, 107.72) | Ham Tan | sand, good | 05/12/2025 | 1 | dries out fast |
+
+The points are illustrative. Add a farm to `DEMO_FARMS` and both DAGs pick it up.
+
 | DAG | Schedule | What it does |
 | --- | --- | --- |
-| `sesame_poc_bootstrap` | manual | Uploads the farm/season config (sown 15/11/2025 by default), reference data, SoilGrids and the NASA POWER weather for the season, loads them into Bronze, then builds Silver |
-| `sesame_ingest_daily` | 23:00 UTC (06:00 VN) | NASA POWER (window D-14 to D-7) into Bronze and Silver; OpenWeatherMap (skipped without `OWM_API_KEY`) into Bronze |
+| `sesame_poc_bootstrap` | manual | Per farm (one task group each): uploads the farm/season config and field plan, fetches SoilGrids and the NASA POWER weather of the season (01/11/2025 to 15/03/2026). Uploads the reference data once, loads everything into Bronze, builds Silver, then Gold |
+| `sesame_ingest_daily` | 23:00 UTC (06:00 VN) | Per farm: NASA POWER (window D-14 to D-7) into Bronze and Silver; OpenWeatherMap (skipped without `OWM_API_KEY`) into Bronze; then Gold again, with the sensor readings streamed in since |
 
-Trigger the bootstrap from the Airflow UI, or run the same steps by hand:
+The Spark tasks are one per source, not per farm: each loads every farm. A
+Bronze task waits for all farms' ingest tasks and then loads whatever landed,
+so one farm's failed API call does not hold up the others (that task stays
+red until it is cleared and re-run).
+
+Trigger the bootstrap from the Airflow UI, or run the same steps by hand
+(shown for one farm; repeat with each farm's values from the table above):
 
 ```bash
-python -m mock_iot.user_config_mock --planting-date 2025-11-15
+python -m mock_iot.user_config_mock --farm-id BINHTHUAN_02 --lat 11.28 --lon 108.50 \
+    --area 8000 --soil-texture loamy_sand --drainage poor --planting-date 2025-11-25 --devices 2
 python -m mock_iot.mock_fao_db
-python -m mock_iot.isric_ingest
-python -m mock_iot.nasa_ingest --start 20251101 --end 20260215
+python -m mock_iot.isric_ingest --farm-id BINHTHUAN_02 --lat 11.28 --lon 108.50
+python -m mock_iot.nasa_ingest --farm-id BINHTHUAN_02 --lat 11.28 --lon 108.50 \
+    --start 20251101 --end 20260315
 docker exec spark-master /opt/spark/bin/spark-submit \
     --master spark://spark-master:7077 /opt/spark-jobs/landing_to_bronze.py --source all
 docker exec spark-master /opt/spark/bin/spark-submit \
@@ -159,15 +185,153 @@ re-run too. Look at the result:
 ```bash
 docker exec spark-master /opt/spark/bin/spark-sql --master spark://spark-master:7077 -e "
   SHOW TABLES IN lakehouse.silver;
-  SELECT min(date), max(date), count(*) FROM lakehouse.silver.fact_weather_daily;" 2>/dev/null
+  SELECT farm_id, min(date), max(date), count(*) FROM lakehouse.silver.fact_weather_daily GROUP BY 1;" 2>/dev/null
 ```
 
- When NASA POWER or SoilGrids cannot be reached, write payloads
-with the same structure (marked `"mock": true`) instead:
+When NASA POWER or SoilGrids cannot be reached, write payloads with the same
+structure (marked `"mock": true`) for every demo farm instead:
 
 ```bash
-python -m mock_iot.mock_api_responses nasa --start 20251101 --end 20260215
-python -m mock_iot.mock_api_responses soilgrids
+python -m mock_iot.mock_api_responses nasa --all-farms --start 20251101 --end 20260315
+python -m mock_iot.mock_api_responses soilgrids --all-farms
+```
+
+## Sensor stream (PoC)
+
+The `spark-streaming` service runs `src/jobs/sensor_stream.py` from the moment
+the stack starts: Kafka `sesame.sensor.raw` -> `lakehouse.bronze.sensor_raw`
+-> `lakehouse.silver.fact_sensor_reading`, with rejected messages in
+`lakehouse.silver.quarantine_sensor` and unreadable ones also on the topic
+`sesame.sensor.raw.dlq` (see `docs/data-model.md`, sections 6, 8 and 10). It
+takes one of the Spark worker's two cores; the Airflow jobs use the other.
+Build the Silver dimensions first (the bootstrap DAG), so readings can be
+checked against `dim_device`.
+
+Feed it with the simulated sensors of every demo farm, either a whole season
+at once or live readings:
+
+```bash
+# A whole Dong Xuan season (10/11/2025 to 10/03/2026, about 81,000 messages),
+# 2 % of them with injected faults; --weather nasa drives it with NASA POWER
+docker exec airflow-scheduler python -m mock_iot.producer --all-farms --mode backfill \
+    --weather nasa --fault-rate 0.02
+# The same season with field incidents, so the alerts have something to catch:
+# BINHTHUAN_01 pump broken at flowering, a local storm on BINHTHUAN_02 (poor
+# drainage), BINHTHUAN_04's sensor silent for 2 days (src/mock_iot/scenarios.py)
+docker exec airflow-scheduler python -m mock_iot.producer --all-farms --mode backfill \
+    --weather nasa --fault-rate 0.02 --scenario demo
+# Live: one reading per device every 5 seconds, stamped now (Ctrl+C stops it)
+docker exec -it airflow-scheduler python -m mock_iot.producer --all-farms --mode live --interval 5
+```
+
+(From the host venv the same commands work with `python -m ...`, using
+`localhost:9092`.) The stream logs one line per micro-batch:
+
+```bash
+docker logs -f spark-streaming 2>&1 | grep sensor_silver
+# [sensor_silver] batch 2: 49999 message(s), 49010 reading(s), 595 quarantined {...}, 407 to DLQ
+docker exec spark-master /opt/spark/bin/spark-sql --master spark://spark-master:7077 -e "
+  SELECT farm_id, count(*), min(ts), max(ts) FROM lakehouse.silver.fact_sensor_reading GROUP BY 1;
+  SELECT mock_fault, dq_rule, count(*) FROM lakehouse.silver.quarantine_sensor GROUP BY 1, 2;" 2>/dev/null
+```
+
+Restarting the service resumes from its checkpoint (volume
+`spark_checkpoints`); a replayed message is not written twice. To start the
+stream over, for example after its settings or the message schema changed,
+reset it (deletes the sensor tables, checkpoints and the messages in the
+sensor topics; asks first), then send the readings again:
+
+```bash
+bash infrastructure/scripts/reset_sensor_stream.sh
+```
+
+## Gold: water balance per season (PoC)
+
+`src/jobs/silver_to_gold.py` (task `gold_build`, last in both DAGs) turns
+Silver into the monitoring tables (`docs/data-model.md`, section 9):
+
+- `lakehouse.gold.feat_season_daily`: per season and day, the FAO-56 water
+  balance: ET0 from NASA POWER, Kc and growth stage by days after sowing, the
+  growing root zone's available water, rain (plot gauges, else NASA),
+  irrigation from the sensors, depletion and the stress coefficient Ks, plus
+  soil moisture, soil O₂, leaf wetness, degree days and daily stress flags.
+- `lakehouse.gold.agg_season_summary`: per season: rain, irrigation, crop
+  water need (ETc) and use (ETa), stress, waterlogging and heat days, rain in
+  the harvest window.
+- `lakehouse.gold.agg_region_daily`: per province and day: how many farms are
+  active, water-stressed, waterlogged or heat-stressed, and their averages.
+- `lakehouse.gold.alert_event`: alerts, one per rule broken on consecutive
+  days: drought at flowering, water stress, waterlogging, heavy rain at
+  flowering or after harvest, heat, missing sensor data, low battery, and
+  fertiliser / weeding / harvest reminders, each with a Vietnamese message.
+
+Each run recomputes the tables from Silver. Run it by hand after new sensor
+data, or let the daily DAG do it:
+
+```bash
+docker exec spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 \
+    --conf spark.sql.shuffle.partitions=4 /opt/spark-jobs/silver_to_gold.py
+docker exec spark-master /opt/spark/bin/spark-sql --master spark://spark-master:7077 -e "
+  SELECT season_id, status, round(precip_total_mm) rain, round(irrigation_total_mm) irrigation,
+         round(etc_total_mm) etc, round(eta_etc_ratio, 2) eta_etc, water_stress_days, waterlog_days
+  FROM lakehouse.gold.agg_season_summary ORDER BY 1;
+  SELECT farm_id, rule, severity, start_date, days, message
+  FROM lakehouse.gold.alert_event WHERE rule <> 'operation_due' ORDER BY farm_id, start_date;" 2>/dev/null
+```
+
+## Serving layer for the web app (PoC)
+
+The web app reads Postgres, never the lakehouse. On the stack's Postgres
+service, database `sesame` (created by `airflow-init`, `python -m common.init_serving`):
+
+| Schema | Owner (writes) | Reads | Holds |
+| --- | --- | --- | --- |
+| `serving` | `data_platform` | `web_app` | Tables for the dashboard, filled by the data platform |
+| `app` | `web_app` | `data_platform` | The web app's own tables (users, farms entered on the web, acknowledgements) |
+
+Connect from the web backend on the host with `localhost:5433`, database
+`sesame`, user `web_app`, password `web_app_dev` (set `WEB_DB_PASSWORD` and
+`SERVING_DB_PASSWORD` in `.env` for anything shared). The full DDL:
+
+```bash
+docker exec airflow-scheduler python -m common.init_serving --print-ddl
+```
+
+| Table | One row per | Filled |
+| --- | --- | --- |
+| `farm_status` | plot: latest season and its state (stage, depletion, `status_color`: normal / water_stress / waterlogged / alert) | after `gold_build` |
+| `region_daily` | province and day | after `gold_build` |
+| `season_info`, `season_daily`, `season_summary` | season; season and day (water balance, sensors, flags) | after `gold_build` |
+| `weather_daily` | farm, day and source (`nasa_power`, `sensor`) | after `gold_build` |
+| `field_operations`, `soil_layers` | operation; farm and soil layer | after `gold_build` |
+| `alerts` | alert (`gold.alert_event`) | after `gold_build` |
+| `data_quality_daily` | day and data-quality rule | after `gold_build` |
+| `sensor_recent` | 15-minute reading, last 7 days of data | by the sensor stream, each micro-batch |
+| `device_health` (view) | device: last reading, battery, signal, 24-hour coverage | live, from `sensor_recent` |
+
+Task `serving_export` (`src/jobs/gold_to_serving.py`) runs after `gold_build` in
+both DAGs. The demo season is in the past, so for a demo show it as if it were
+still in the field:
+
+```bash
+docker exec -e SERVING_JDBC_URL=jdbc:postgresql://postgres:5432/sesame -e SERVING_DB_USER=data_platform \
+    -e SERVING_DB_PASSWORD=data_platform_dev spark-master /opt/spark/bin/spark-submit \
+    --master spark://spark-master:7077 --conf spark.sql.shuffle.partitions=4 \
+    /opt/spark-jobs/gold_to_serving.py --as-of 2026-01-10
+```
+
+## Evaluation and benchmarks
+
+`docs/evaluation.md` describes how to measure the pipeline: data-quality
+precision and recall on injected faults, completeness and exactly-once after
+killing the stream, latency and throughput, batch durations, Gold invariants,
+alert detection on the demo incidents and serving query times, with a
+reference run. The checks are read-only:
+
+```bash
+docker exec spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 \
+    --conf spark.sql.shuffle.partitions=4 /opt/spark-jobs/evaluate_pipeline.py 2>/dev/null
+docker exec airflow-scheduler python -m benchmarks.serving_bench --host postgres --port 5432
 ```
 
 ## OpenSesame dashboard
