@@ -12,7 +12,7 @@ dev = ["pytest>=8"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["common*", "mock_iot*", "lakehouse*"]
+include = ["common*", "mock_iot*", "lakehouse*", "benchmarks*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

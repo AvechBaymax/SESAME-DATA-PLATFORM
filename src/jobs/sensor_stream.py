@@ -222,7 +222,8 @@ def main(argv=None):
     ap.add_argument("--topic", default=os.getenv("KAFKA_TOPIC_SENSOR_RAW", "sesame.sensor.raw"))
     ap.add_argument("--dlq-topic", default=os.getenv("KAFKA_TOPIC_SENSOR_DLQ", "sesame.sensor.raw.dlq"))
     ap.add_argument("--checkpoint-dir", default=os.getenv("SENSOR_CHECKPOINT_DIR", "/opt/spark/checkpoints"))
-    ap.add_argument("--trigger", default="1 minute", help='micro-batch interval, e.g. "20 seconds"')
+    ap.add_argument("--trigger", default=os.getenv("SENSOR_TRIGGER", "1 minute"),
+                    help='micro-batch interval, e.g. "20 seconds" (env SENSOR_TRIGGER)')
     ap.add_argument("--max-offsets", type=int, default=50000, help="Kafka messages per Bronze batch")
     ap.add_argument("--available-now", action="store_true",
                     help="process what is available, then stop (catch-up run)")
