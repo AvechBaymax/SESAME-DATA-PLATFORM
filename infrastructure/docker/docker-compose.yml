@@ -183,6 +183,8 @@ services:
       <<: [*spark-env, *serving-env]
       KAFKA_BROKER: kafka:29092
       SENSOR_CHECKPOINT_DIR: /opt/spark/work-dir/checkpoints
+      # Micro-batch interval; set SENSOR_TRIGGER in .env to try another one (docs/evaluation.md)
+      SENSOR_TRIGGER: ${SENSOR_TRIGGER:-1 minute}
       # Executors connect back to the driver running in this container
       SPARK_LOCAL_HOSTNAME: spark-streaming
     volumes:

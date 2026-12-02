@@ -320,6 +320,20 @@ docker exec -e SERVING_JDBC_URL=jdbc:postgresql://postgres:5432/sesame -e SERVIN
     /opt/spark-jobs/gold_to_serving.py --as-of 2026-01-10
 ```
 
+## Evaluation and benchmarks
+
+`docs/evaluation.md` describes how to measure the pipeline: data-quality
+precision and recall on injected faults, completeness and exactly-once after
+killing the stream, latency and throughput, batch durations, Gold invariants,
+alert detection on the demo incidents and serving query times, with a
+reference run. The checks are read-only:
+
+```bash
+docker exec spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 \
+    --conf spark.sql.shuffle.partitions=4 /opt/spark-jobs/evaluate_pipeline.py 2>/dev/null
+docker exec airflow-scheduler python -m benchmarks.serving_bench --host postgres --port 5432
+```
+
 ## Sesame farm monitoring dashboard
 
 The `web/` dashboard reads farm weather and satellite data from a Python API
