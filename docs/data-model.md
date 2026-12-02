@@ -1,8 +1,8 @@
 # Sesame Data Platform: Data Model
 
-Status: November 2026. Landing, the batch Bronze tables and the batch Silver
-tables (sections 7 and 8, except the sensor tables) are built; the sensor
-stream and Gold are designed here but not yet built.
+Status: November 2026. Landing, Bronze and Silver (batch and the sensor
+stream) and Gold (water balance, summaries, alerts) are built.
+`yield_prediction` stays a design and is not built in the PoC.
 Stack: RustFS object storage (S3 API), Apache Iceberg tables in a JDBC
 catalog on Postgres, Apache Spark for both batch and Structured Streaming.
 The architecture and flows are drawn in
@@ -32,6 +32,13 @@ The architecture and flows are drawn in
 
 IDs nest farm → plot → season / device, so an ID shows where it belongs.
 The mocks already generate them this way (`src/common/farm.py`).
+
+The PoC has four demo farms (`DEMO_FARMS` in `src/common/farm.py`,
+`BINHTHUAN_01` to `BINHTHUAN_04`), one plot and one Dong Xuan 2025 season
+each. Every table already carries `farm_id` or an ID nested under it, so the
+jobs need no change for more farms. NASA POWER weather is gridded (about
+0.5° × 0.625°), so the farms are placed in different cells; farms in one cell
+share their NASA weather and differ only through sensors and soil.
 
 | Key | Rule | Example |
 | --- | --- | --- |
@@ -88,7 +95,8 @@ grower whether they name a Dong Xuan season by its harvest year instead.
 
 | Table | Partition spec | Why |
 | --- | --- | --- |
-| `bronze.sensor_raw`, `silver.fact_sensor_reading` | `days(ts)` | Most queries read a day or a season of readings |
+| `bronze.sensor_raw` | `days(kafka_ts)` | Arrival day; Bronze does not parse the payload |
+| `silver.fact_sensor_reading` | `days(ts)` | Most queries read a day or a season of readings |
 | `silver.fact_weather_daily`, `gold.feat_season_daily` | `months(date)` | One row per day; months keep files from being too small |
 | `gold.alert_event` | `months(ts)` | Small, read by recent time |
 | Dimensions, `fact_field_operation`, `fact_harvest`, `agg_season_summary` | none | Small tables, updated with `MERGE` |
@@ -150,7 +158,7 @@ Every Bronze table has these metadata columns:
 
 | Table | Grain | Payload columns |
 | --- | --- | --- |
-| `bronze.sensor_raw` | Kafka message | `kafka_key`, `kafka_partition`, `kafka_offset`, `kafka_ts`, `headers` (incl. `x-mock-fault`), `value` (raw JSON string) |
+| `bronze.sensor_raw` | Kafka message | `kafka_key`, `kafka_topic`, `kafka_partition`, `kafka_offset`, `kafka_ts`, `headers` (map, incl. `x-mock-fault`), `value` (raw JSON string), `_ingested_at` |
 | `bronze.nasa_power_raw` | Landing file | `farm_id`, `ingest_dt`, `payload` (JSON string) |
 | `bronze.owm_raw` | Landing file | `farm_id`, `dt`, `payload` |
 | `bronze.soilgrids_raw` | Landing file | `farm_id`, `payload` |
@@ -165,11 +173,31 @@ ingester writes a new, timestamped file per run (a file overwritten under the
 same key would not be reloaded), so Bronze keeps each version and Silver picks
 the newest.
 
-`bronze.sensor_raw` is written by a Spark Structured Streaming query that
-reads the Kafka topic `sesame.sensor.raw` (micro-batch about every minute,
-checkpoint under `s3a://lakehouse/checkpoints/sensor_raw`). It keeps messages
-that cannot be parsed, so they can be replayed and sent to the DLQ topic
-`sesame.sensor.raw.dlq`.
+The sensor tables are written by `src/jobs/sensor_stream.py`, one long-running
+Spark application (the `spark-streaming` service) with two Structured
+Streaming queries, micro-batches every minute by default:
+
+1. **Kafka → `bronze.sensor_raw`**: every message of `sesame.sensor.raw` as
+   received, unreadable ones included, so they can be replayed. The Iceberg
+   sink commits each micro-batch once, so a restart neither loses nor
+   duplicates messages.
+2. **`bronze.sensor_raw` → Silver**: reads the Bronze table as a stream; per
+   micro-batch it parses and checks the messages (section 10), MERGEs valid
+   readings into `fact_sensor_reading`, rejected ones into
+   `quarantine_sensor`, and sends the unreadable ones (invalid JSON, missing
+   required fields) to the DLQ topic `sesame.sensor.raw.dlq`.
+
+Checkpoints (Kafka offsets, Bronze snapshots already read) live in the
+`spark_checkpoints` volume of that service. Removing them alone would replay
+the topic and append the messages to Bronze a second time (Silver would
+absorb the replay); `infrastructure/scripts/reset_sensor_stream.sh` starts the
+stream over cleanly instead (tables, checkpoints and topics together).
+
+The stream runs with 4 shuffle partitions instead of Spark's 200: streaming
+cannot coalesce them, and on one core 200 mostly empty tasks per step made a
+full-season micro-batch take 35.8 s instead of 21.0 s (80,955 messages; 60 s
+instead of 40 s for the whole catch-up run). Spark stores this setting in the
+checkpoint, so it changes only for a stream started over.
 
 ## 7. Silver dimensions
 
@@ -187,7 +215,7 @@ landing file the row came from) and `_updated_at` (Silver write time).
 | Bronze source | Silver tables |
 | --- | --- |
 | `user_config` | `dim_farm`, `dim_plot`, `dim_season`, `dim_device` |
-| `reference` | `dim_growth_stage` |
+| `reference` | `dim_growth_stage`, `dim_crop` |
 | `soilgrids` | `dim_soil_layer` |
 | `nasa_power` | `fact_weather_daily` (`source = 'nasa_power'`) |
 | `field_operation` | `fact_field_operation` |
@@ -254,6 +282,21 @@ One row per crop and FAO stage; built from `fao_reference`.
 | `das_start`, `das_end` | INT | Stage window in days after sowing, `das_start` ≤ DAS < `das_end` (15/25/25/10 split of 75 days) |
 | `kc_start`, `kc_end` | DOUBLE | Crop coefficient at stage start and end (0.35 → 1.10 → 0.25) |
 
+### `dim_crop`
+
+One row per crop; the constants of the FAO reference the Gold water balance
+needs, so a revised reference changes Gold without a code change.
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `crop_id` | STRING, PK | `sesame` |
+| `crop_name` | STRING | Display name |
+| `season_length_days` | INT | Sum of the stage lengths (75) |
+| `kc_ini`, `kc_mid`, `kc_end` | DOUBLE | FAO-56 crop coefficients |
+| `max_root_depth_low_m`, `max_root_depth_high_m` | DOUBLE | FAO-56 range of maximum rooting depth (1.0–1.5 m) |
+| `depletion_fraction_p` | DOUBLE | Share of TAW the crop uses before stress (0.6) |
+| `max_crop_height_m` | DOUBLE | 1.0 |
+
 ### `dim_soil_layer`
 
 | Column | Type | Description | Source |
@@ -277,12 +320,14 @@ Read conversion factors from the response's `d_factor`; do not hard-code them.
 
 ### `fact_sensor_reading`
 
-Grain: `device_id` × `ts`. Built from `bronze.sensor_raw`; duplicates on
-the key are dropped, late messages keep their own `ts`.
+Grain: `device_id` × `ts`. Built from `bronze.sensor_raw`; on a duplicate
+key the first message (lowest Kafka offset) wins and later ones are dropped,
+also across micro-batches; late messages keep their own `ts`.
 
 | Column | Type | Message field |
 | --- | --- | --- |
 | `device_id` | STRING, FK → `dim_device` | `device_id` |
+| `farm_id` | STRING | `farm_id` (for regional aggregates) |
 | `plot_id` | STRING | `plot_id` |
 | `ts` | TIMESTAMP (UTC) | `timestamp` (epoch seconds) |
 | `sample_interval_s` | INT | `sample_interval_s` |
@@ -301,7 +346,9 @@ the key are dropped, late messages keep their own `ts`.
 | `battery_pct` | DOUBLE | `telemetry.battery_pct` |
 | `rssi_dbm` | INT | `telemetry.rssi_dbm` |
 | `irrigation_active` | BOOLEAN | `flags.irrigation_active` |
-| `kafka_offset` | BIGINT | Bronze lineage |
+| `irrigation_mm` | DOUBLE | `measurements.irrigation.applied_mm` (flow meter, depth applied in the interval) |
+| `kafka_partition`, `kafka_offset` | INT, BIGINT | Bronze lineage |
+| `_updated_at` | TIMESTAMP | Silver write time |
 
 ### `fact_weather_daily`
 
@@ -348,8 +395,9 @@ is updated to `done` when the field log arrives.
 | `status` | STRING | `planned` or `done` |
 | `details` | STRING (JSON) | e.g. `products_kg_ha` for fertiliser |
 
-Irrigation is not planned ahead. `done` irrigation rows can be derived from
-`fact_sensor_reading.irrigation_active` until a real log exists.
+Irrigation is not planned ahead. Until a real log exists, irrigation comes
+from the sensors (`fact_sensor_reading.irrigation_mm`) and reaches Gold as
+`feat_season_daily.irrigation_mm`.
 
 ### `fact_harvest`
 
@@ -369,74 +417,146 @@ Messages that fail parsing or data-quality checks.
 
 | Column | Type | Description |
 | --- | --- | --- |
-| `kafka_partition`, `kafka_offset` | INT, BIGINT | Key back to Bronze |
+| `kafka_partition`, `kafka_offset` | INT, BIGINT | Key back to Bronze (primary key) |
+| `device_id`, `ts` | STRING, TIMESTAMP | When readable |
 | `raw_value` | STRING | Original message |
-| `dq_rule` | STRING | Rule that failed |
+| `dq_rule` | STRING | First rule that failed |
 | `dq_detail` | STRING | Offending value or error |
+| `mock_fault` | STRING | `x-mock-fault` header of an injected fault (NULL for real data), to measure what the checks catch |
 | `quarantined_at` | TIMESTAMP | When it was quarantined |
 
 ## 9. Gold
 
+Built by `src/jobs/silver_to_gold.py` (task `gold_build`, last in both DAGs).
+Each run recomputes the Gold tables from Silver and replaces their content in
+one Iceberg commit; older versions stay reachable as snapshots. The checks of
+section 10 run before each write.
+
 ### `feat_season_daily`
 
-Grain: `season_id` × `date`, from `planting_date` to the harvest date.
+Grain: `season_id` × `date`, from `planting_date` to the harvest date (actual
+when logged, else expected). A daily root-zone water balance, FAO-56 chapter 8
+with the single crop coefficient (`src/lakehouse/gold.py`):
+
+- **ET0**: Penman-Monteith (`common.et0`) from the NASA POWER row of
+  `fact_weather_daily`, farm latitude from `dim_farm`, elevation 50 m.
+- **Kc, stage**: interpolated by DAS from `dim_growth_stage`.
+- **Root depth Zr**: 0.20 m at sowing, growing linearly to
+  `dim_crop.max_root_depth_low_m` (1.0 m, the low end for sandy soil and a
+  75-day season) at the start of mid-season.
+- **TAW** = 1000 (θFC − θWP) Zr with θ from the plot's `soil_texture`
+  (`common.soil`, FAO-56 table 19); **RAW** = p · TAW (`dim_crop`).
+- **Ks** = 1 while depletion ≤ RAW, then (TAW − Dr) / ((1 − p) TAW), from the
+  depletion at the start of the day.
+- **Depletion** Dr = Dr(yesterday) − effective rain − irrigation + ETa, kept
+  between 0 and TAW; water above field capacity drains (`deep_percolation_mm`).
+  The root zone starts at field capacity on the sowing day.
+- **Rain**: the plot's own gauges (sensor rain, averaged over its devices)
+  when at least 80 % of the expected readings arrived that day, else NASA
+  POWER. Rain below 0.2 · ET0 is not effective (it evaporates from the surface).
+- Sensor values are grouped by local day (`Asia/Ho_Chi_Minh`); a reading
+  belongs to the day its interval starts.
 
 | Column | Type | Description |
 | --- | --- | --- |
 | `season_id`, `date` | STRING, DATE | Key |
+| `farm_id`, `plot_id` | STRING | For maps and regional views |
 | `das` | INT | Days after sowing |
-| `stage` | STRING | From `dim_growth_stage` |
-| `kc` | DOUBLE | Kc interpolated by DAS |
-| `et0_mm` | DOUBLE | FAO-56 Penman-Monteith from `fact_weather_daily` |
-| `etc_mm` | DOUBLE | `et0_mm` × `kc` × `ks` |
-| `precip_mm` | DOUBLE | Daily rain |
-| `effective_precip_mm` | DOUBLE | Rain the crop can use |
-| `irrigation_mm` | DOUBLE | Applied irrigation |
-| `vwc_mean_pct`, `vwc_min_pct` | DOUBLE | Plot sensor aggregates |
-| `depletion_mm` | DOUBLE | Root-zone depletion (water balance) |
+| `stage`, `kc` | STRING, DOUBLE | From `dim_growth_stage` |
+| `root_depth_m` | DOUBLE | Zr |
+| `et0_mm` | DOUBLE | Reference ET |
+| `etc_mm` | DOUBLE | Crop water need, Kc · ET0 |
 | `ks` | DOUBLE | Water-stress coefficient (0–1) |
-| `gdd` | DOUBLE | Growing degree days |
-| `leaf_wet_hours` | DOUBLE | Hours with wet leaves |
+| `eta_mm` | DOUBLE | Actual ET, Ks · ETc |
+| `precip_mm`, `rain_source` | DOUBLE, STRING | Rain used in the balance and where it came from (`sensor`, `nasa_power`) |
+| `nasa_precip_mm`, `sensor_rain_mm` | DOUBLE | Both rain values, for comparison |
+| `effective_precip_mm` | DOUBLE | Rain counted in the balance |
+| `irrigation_mm`, `irrigation_hours` | DOUBLE | From the sensors' flow meters |
+| `taw_mm`, `raw_mm` | DOUBLE | Total and readily available water |
+| `depletion_mm`, `depletion_pct_taw` | DOUBLE | Root-zone depletion at the end of the day |
+| `deep_percolation_mm` | DOUBLE | Water drained below the root zone |
+| `tmin_c`, `tmax_c` | DOUBLE | NASA POWER |
+| `gdd`, `gdd_cum` | DOUBLE | Growing degree days, base 10 °C, and their season total |
+| `vwc_mean_pct`, `vwc_min_pct`, `vwc_max_pct` | DOUBLE | Plot sensors |
 | `soil_oxygen_min_pct` | DOUBLE | Lowest soil O₂ |
-| `heat_stress_flag`, `waterlog_flag` | BOOLEAN | Daily stress flags |
+| `leaf_wet_hours` | DOUBLE | Hours with wet leaves |
+| `sensor_coverage_pct` | DOUBLE | Readings received / expected |
+| `water_stress_flag` | BOOLEAN | `ks` < 1 |
+| `heat_stress_flag` | BOOLEAN | `tmax_c` ≥ 35 °C |
+| `waterlog_flag` | BOOLEAN | `soil_oxygen_min_pct` < 10 % |
+| `weather_complete` | BOOLEAN | The day had every input of ET0 |
 
-The ET0, Kc and soil water functions already exist in `src/common/`
-(`et0.py`, `crop.py`, `soil.py`).
+The 35 °C, 10 % O₂, 10 °C base, 0.20 m and 50 m values are assumptions (the
+grower's guide gives none); they are constants in `src/lakehouse/gold.py`.
 
 ### `agg_season_summary`
 
-Grain: `season_id`. The training table for yield models.
+Grain: `season_id`. Season totals from `feat_season_daily`; later also the
+training table for yield models, once `fact_harvest` exists.
 
 | Column | Type | Description |
 | --- | --- | --- |
 | `season_id` | STRING, PK | Season |
-| `precip_total_mm`, `irrigation_total_mm`, `etc_total_mm` | DOUBLE | Season totals |
-| `stress_days_flowering` | INT | Days with `ks` < 1 during flowering |
-| `waterlog_days` | INT | Days with `waterlog_flag` |
-| `rain_mm_harvest_window` | DOUBLE | Rain from harvest to the end of drying |
+| `farm_id`, `plot_id`, `planting_date`, `harvest_date` | | Season context |
+| `status` | STRING | `completed` when every day had weather, else `in_progress` |
+| `days`, `days_weather_complete` | INT | Days in the balance |
+| `precip_total_mm`, `effective_precip_total_mm`, `irrigation_total_mm` | DOUBLE | Water in |
+| `irrigation_events` | INT | Days with irrigation |
+| `etc_total_mm`, `eta_total_mm`, `eta_etc_ratio` | DOUBLE | Crop need, use and their ratio (input of the FAO-33 yield response) |
+| `deep_percolation_total_mm` | DOUBLE | Water lost below the roots |
+| `water_stress_days`, `stress_days_flowering` | INT | Days with `ks` < 1, overall and in mid-season (flowering) |
+| `waterlog_days`, `heat_stress_days` | INT | Days with those flags |
+| `rain_mm_harvest_window` | DOUBLE | NASA rain from harvest to 8 days after (bundles standing, sun drying) |
 | `gdd_total` | DOUBLE | Season GDD |
-| `yield_kg_ha` | DOUBLE, nullable | From `fact_harvest` |
-| `wue_kg_m3` | DOUBLE, nullable | Water use efficiency |
+| `vwc_mean_pct`, `sensor_coverage_pct` | DOUBLE | Sensor averages |
 
-`wue_kg_m3` contains the yield, so it is a post-season KPI only and must not
-be used as a feature to predict the same season's yield.
+### `agg_region_daily`
 
-### `alert_event`
-
-Grain: `season_id` × `ts` × `rule`.
+Grain: `province` × `date`. How the farms of a province are doing on a day.
 
 | Column | Type | Description |
 | --- | --- | --- |
-| `season_id`, `ts`, `rule` | STRING, TIMESTAMP, STRING | Key |
-| `severity` | STRING | `info`, `warning`, `critical` |
-| `value`, `threshold` | DOUBLE | Measured value and the limit it crossed |
-| `message` | STRING | Text sent to Slack and the dashboard |
-| `acknowledged` | BOOLEAN | Set by the user |
+| `province`, `date` | STRING, DATE | Key |
+| `farms_active`, `seasons_active` | INT | Farms and seasons in the field that day |
+| `farms_water_stress`, `farms_waterlogged`, `farms_heat_stress` | INT | Farms with the flag |
+| `avg_depletion_pct_taw`, `max_depletion_pct_taw` | DOUBLE | Root-zone depletion across farms |
+| `avg_et0_mm`, `avg_precip_mm`, `max_precip_mm` | DOUBLE | Weather across farms |
+| `avg_vwc_mean_pct` | DOUBLE | Soil moisture across farms |
 
-Rules come from the grower's cultivation guide: waterlogging (high VWC or
-low soil O₂), drought at flowering (`ks` < 1 in `mid_season`), heavy rain at
-flowering or in the harvest window, and fertiliser or weeding due from
-`planned` operations.
+### `alert_event`
+
+Grain: one alert = one rule broken on consecutive days (an episode), so a
+10-day drought is one alert. Built by `silver_to_gold.py` with the other Gold
+tables; the rules live in `src/lakehouse/alerts.py`.
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `alert_id` | STRING, PK | Stable hash of season, rule, device and start date (the web app stores acknowledgements against it) |
+| `season_id`, `farm_id`, `plot_id` | STRING | Where |
+| `device_id` | STRING, nullable | For device alerts (battery) |
+| `rule`, `severity` | STRING | See below; `info`, `warning`, `critical` |
+| `start_date`, `end_date`, `days` | DATE, DATE, INT | The episode |
+| `ongoing` | BOOLEAN | Still true yesterday |
+| `value`, `threshold`, `unit` | DOUBLE, DOUBLE, STRING | Worst value of the episode and the limit it crossed |
+| `message` | STRING | Vietnamese text for the dashboard |
+
+| Rule | Severity | Fires when | Source |
+| --- | --- | --- | --- |
+| `drought_flowering` | critical | Ks < 1 in mid-season (flowering); value = root-zone depletion at the start of the day, threshold = RAW | `feat_season_daily` |
+| `water_stress` | warning | Ks < 1 in the other stages | `feat_season_daily` |
+| `waterlogging` | critical | soil O₂ < 10 % | `feat_season_daily` (sensors) |
+| `heavy_rain_flowering` | warning | ≥ 30 mm/day in mid-season (assumption) | `feat_season_daily` |
+| `heat_stress` | warning | Tmax ≥ 35 °C (assumption) | `feat_season_daily` |
+| `low_sensor_coverage` | warning | < 50 % of the expected readings, between the plot's first and last sensor day | `feat_season_daily` |
+| `rain_harvest_window` | warning | ≥ 10 mm/day in the 8 days after harvest (assumption) | `fact_weather_daily` |
+| `battery_low` | warning | a device's battery < 20 % | `fact_sensor_reading` |
+| `operation_due` | info | a planned fertiliser, weeding or harvest falls due (one reminder on its date) | `fact_field_operation` |
+| `operation_overdue` | warning | still `planned` 3 days after its date, for a season still in the field | `fact_field_operation` |
+
+The grower's guide gives the reasons (no drought at flowering, sesame does
+not tolerate waterlogging, heavy rain hurts at flowering and harvest); it
+gives no numbers for heavy rain or heat, so those thresholds are assumptions.
+Acknowledging an alert is recorded by the web app (`app.alert_acks`), not here.
 
 ### `yield_prediction`
 
@@ -450,7 +570,33 @@ Grain: `season_id` × `predicted_at`.
 | `yield_low_kg_ha`, `yield_high_kg_ha` | DOUBLE | Prediction interval |
 
 The FAO-33 baseline is Ya/Ym = 1 − Ky (1 − ETa/ETc); an ML model replaces it
-once `fact_harvest` covers several seasons.
+once `fact_harvest` covers several seasons. Not built in the PoC: the platform
+monitors the growing regions; `agg_season_summary` already holds ETa/ETc and
+the stress counts such a model would use.
+
+## 9b. Serving (Postgres, for the web app)
+
+The web app reads Postgres database `sesame`, schema `serving`, written by the
+data platform (role `data_platform`; the web app's role `web_app` may only
+read). Definitions in `src/lakehouse/serving.py`; `python -m
+common.init_serving --print-ddl` prints the DDL.
+
+- Copies of Gold and Silver (`season_daily`, `region_daily`, `season_summary`,
+  `alerts`, `field_operations`, `soil_layers`) keep the lakehouse column names.
+- `farm_status` (one row per plot) and `season_info` describe a day (today, or
+  `--as-of` for demos): the stage, the depletion and a `status_color`
+  (`alert` when a critical alert is open, else `waterlogged`, `water_stress` or
+  `normal`).
+- `weather_daily` puts NASA POWER and the plots' own sensors side by side.
+- `sensor_recent` (last 7 days of readings) is written by the sensor stream
+  through an unlogged stage table and `INSERT … ON CONFLICT DO NOTHING`, so a
+  replayed batch adds nothing; `device_health` is a view on it.
+- The batch tables are replaced after each `gold_build` (`serving_export`,
+  JDBC truncate and insert); the web app may briefly see an empty table while
+  one is being refilled.
+
+Schema `app` belongs to the web app (`web_app`); the data platform only reads
+it, to bring what users enter back into the lakehouse.
 
 ## 10. Data quality checks
 
@@ -472,11 +618,32 @@ warning is only printed in the task log.
 | `fact_weather_daily` | `tmin_c` ≤ `tmax_c`; `precip_mm`, `rs_mj_m2`, `wind_2m_m_s` ≥ 0; `rh_pct` 0–100 | temperature outside −10 to 50 °C |
 | `fact_field_operation` | known `status` and `op_type`; `actual_date` set when `status = done`; `season_id` in `dim_season` | |
 
+Sensor messages (`src/lakehouse/sensor.py`, checked in this order; a message
+is quarantined under the first rule it breaks, and a missing value breaks
+the rule):
+
+| Rule | Sent to the DLQ topic |
+| --- | --- |
+| `valid_json` | yes |
+| `required_fields`: `device_id`, `timestamp`, `soil`, `canopy`, `weather_micro` present | yes |
+| `vwc_pct` 0–60; `rh_pct` 0–100; `air_temp_c` 5–50; `water_potential_kpa` ≤ 0 (0 in saturated soil); `battery_pct` 0–100 | no |
+| `device_id` exists in `dim_device` (skipped until `dim_device` exists) | no |
+| No duplicate (`device_id`, `ts`): later duplicates are dropped, not quarantined | no |
+
+Gold tables (`src/lakehouse/gold.py`; also primary key and `season_id` in
+`dim_season`):
+
+| Table | Error checks | Warnings |
+| --- | --- | --- |
+| `feat_season_daily` | DAS ≥ 0; Kc 0–2; Ks 0–1; ET0 0–15 mm; ETa ≤ ETc; depletion between 0 and TAW | a day without complete weather |
+| `agg_season_summary` | totals ≥ 0; ETa/ETc 0–1; known status | |
+| `agg_region_daily` | flagged farms ≤ active farms | |
+| `alert_event` | known severity; end ≥ start; `days` fits the dates; message present | |
+
 Planned for the next layers:
 
 | Layer / table | Checks |
 | --- | --- |
-| `bronze.sensor_raw` → `fact_sensor_reading` | Valid JSON and schema; `vwc_pct` 0–60; `rh_pct` 0–100; `air_temp_c` 5–50; `water_potential_kpa` < 0; no duplicate (`device_id`, `ts`); `device_id` exists in `dim_device` |
 | `fact_weather_daily` | NASA rows not older than 10 days (freshness, for the daily DAG) |
 | `fact_harvest` | `grain_moisture_pct` ≤ 7; `impurity_pct` ≤ 1 |
 

@@ -9,6 +9,14 @@ x-minio-credentials: &minio-credentials
   AWS_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY}
   AWS_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY}
 
+x-serving: &serving-env
+  # Serving layer (Postgres database shared with the web app; see lakehouse/serving.py).
+  # Local development passwords; set real ones in .env for anything shared.
+  SERVING_DB: sesame
+  SERVING_JDBC_URL: jdbc:postgresql://postgres:5432/sesame
+  SERVING_DB_USER: data_platform
+  SERVING_DB_PASSWORD: ${SERVING_DB_PASSWORD:-data_platform_dev}
+
 x-spark-common: &spark-common
   build:
     context: ../..
@@ -30,7 +38,7 @@ x-airflow-common: &airflow-common
   image: sesame-airflow:2.10.5
   user: "${AIRFLOW_UID:-50000}:0"
   environment: &airflow-env
-    <<: *minio-credentials
+    <<: [*minio-credentials, *serving-env]
     AIRFLOW__CORE__EXECUTOR: LocalExecutor
     AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
     AIRFLOW__CORE__LOAD_EXAMPLES: "false"
@@ -48,6 +56,7 @@ x-airflow-common: &airflow-common
     ICEBERG_CATALOG_DB: iceberg_catalog
     KAFKA_BROKER: kafka:29092
     OWM_API_KEY: ${OWM_API_KEY:-}
+    WEB_DB_PASSWORD: ${WEB_DB_PASSWORD:-web_app_dev}
   volumes:
     - ../../dags:/opt/airflow/dags
     - ../../logs:/opt/airflow/logs
@@ -148,6 +157,57 @@ services:
     depends_on:
       - spark-master
 
+  # Sensor stream (src/jobs/sensor_stream.py): Kafka -> bronze.sensor_raw ->
+  # silver.fact_sensor_reading / quarantine_sensor (+ DLQ topic). A long-running
+  # Spark application, so it runs as its own service rather than from Airflow.
+  # It takes 1 of the worker's 2 cores; the Airflow batch jobs use the other.
+  spark-streaming:
+    <<: *spark-common
+    container_name: spark-streaming
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - spark://spark-master:7077
+      - --conf
+      - spark.cores.max=1
+      - --conf
+      - spark.executor.memory=768m
+      # Small micro-batches: 4 shuffle partitions, not Spark's 200 (streaming
+      # cannot coalesce them). Spark keeps this value in the query checkpoint.
+      - --conf
+      - spark.sql.shuffle.partitions=4
+      - --driver-memory
+      - 768m
+      - /opt/spark-jobs/sensor_stream.py
+    environment:
+      <<: [*spark-env, *serving-env]
+      KAFKA_BROKER: kafka:29092
+      SENSOR_CHECKPOINT_DIR: /opt/spark/work-dir/checkpoints
+      # Micro-batch interval; set SENSOR_TRIGGER in .env to try another one (docs/evaluation.md)
+      SENSOR_TRIGGER: ${SENSOR_TRIGGER:-1 minute}
+      # Executors connect back to the driver running in this container
+      SPARK_LOCAL_HOSTNAME: spark-streaming
+    volumes:
+      - ../../src/jobs:/opt/spark-jobs
+      - ../../src:/opt/sesame/src:ro
+      # Streaming checkpoints (Kafka offsets, Bronze snapshots read): keep them
+      # with the data, or the stream starts over from the earliest offset
+      - spark_checkpoints:/opt/spark/work-dir
+    ports:
+      - "4040:4040"   # Spark UI of the stream (Structured Streaming tab)
+    depends_on:
+      spark-worker:
+        condition: service_started
+      kafka-init:
+        condition: service_completed_successfully
+      rustfs:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      airflow-init:   # creates the serving tables the stream writes sensor_recent into
+        condition: service_completed_successfully
+    restart: unless-stopped
+
   # ---------------- Airflow ----------------
   postgres:
     image: postgres:15
@@ -156,6 +216,10 @@ services:
       POSTGRES_USER: airflow
       POSTGRES_PASSWORD: airflow
       POSTGRES_DB: airflow
+    ports:
+      # For the web app's backend on the host (database sesame, login web_app);
+      # 5433 so it does not clash with a Postgres already running on the host
+      - "5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       # Creates the Iceberg JDBC catalog database on a fresh volume
@@ -176,6 +240,7 @@ services:
       - |
         python -m common.init_buckets &&
         python -m common.init_catalog &&
+        python -m common.init_serving &&
         airflow db migrate &&
         airflow pools set spark 1 "Spark jobs run one at a time on the single worker" &&
         airflow users create \
@@ -217,3 +282,4 @@ volumes:
   rustfs_data:
   kafka_data:
   postgres_data:
+  spark_checkpoints:

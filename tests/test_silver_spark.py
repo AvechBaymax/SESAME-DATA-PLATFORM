@@ -7,9 +7,7 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from datetime import date, datetime
-from pathlib import Path
 
 import pytest
 
@@ -35,31 +33,7 @@ from lakehouse.silver import TABLES  # noqa: E402
 from lakehouse.spark import create_table_if_missing, merge_into  # noqa: E402
 from mock_iot.mock_api_responses import nasa_payload  # noqa: E402
 
-SRC = str(Path(__file__).resolve().parents[1] / "src")
 ICEBERG_JAR = os.getenv("ICEBERG_SPARK_JAR", "")
-
-
-@pytest.fixture(scope="module")
-def spark(tmp_path_factory):
-    from pyspark.sql import SparkSession
-
-    os.environ["PYSPARK_PYTHON"] = sys.executable  # executors import lakehouse from src/
-    os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [SRC, os.getenv("PYTHONPATH")]))
-    builder = (SparkSession.builder.master("local[2]").appName("test-silver")
-               .config("spark.sql.session.timeZone", "UTC")
-               .config("spark.sql.shuffle.partitions", "2")
-               .config("spark.ui.enabled", "false"))
-    if ICEBERG_JAR:
-        warehouse = tmp_path_factory.mktemp("warehouse")
-        builder = (builder.config("spark.jars", ICEBERG_JAR)
-                   .config("spark.sql.extensions",
-                           "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
-                   .config("spark.sql.catalog.test", "org.apache.iceberg.spark.SparkCatalog")
-                   .config("spark.sql.catalog.test.type", "hadoop")
-                   .config("spark.sql.catalog.test.warehouse", str(warehouse)))
-    session = builder.getOrCreate()
-    yield session
-    session.stop()
 
 
 def bronze_nasa(spark, files):
@@ -138,3 +112,17 @@ def test_merge_is_idempotent_and_updates_from_newer_files(spark):
     assert spark.sql(f"SELECT * FROM {target}.snapshots").count() > snapshots
     partitions = {r[0] for r in spark.sql(f"SELECT partition.date_month FROM {target}.partitions").collect()}
     assert len(partitions) == 1                          # all in November 2025
+
+
+@pytest.mark.skipif(not ICEBERG_JAR, reason="set ICEBERG_SPARK_JAR to run the Iceberg test")
+def test_create_or_evolve_adds_new_columns(spark):
+    from lakehouse.spark import create_or_evolve_table
+
+    target = "test.silver.evolving"
+    spark.sql("CREATE NAMESPACE IF NOT EXISTS test.silver")
+    create_or_evolve_table(spark, target, "id STRING, tags MAP<STRING, STRING>")
+    spark.sql(f"INSERT INTO {target} VALUES ('a', map('k', 'v'))")
+    create_or_evolve_table(spark, target, "id STRING, tags MAP<STRING, STRING>, irrigation_mm DOUBLE")
+    row = spark.table(target).first()
+    assert spark.table(target).columns == ["id", "tags", "irrigation_mm"]
+    assert row["id"] == "a" and row["irrigation_mm"] is None
