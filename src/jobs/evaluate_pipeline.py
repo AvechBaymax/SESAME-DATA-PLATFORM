@@ -14,6 +14,8 @@ Checks (docs/evaluation.md):
   latency       Kafka -> Bronze and Kafka -> Silver delay per message, and throughput
   gold          invariants of the water balance and consistency between the Gold tables
   alerts        alerts vs the incidents of mock_iot.scenarios (--scenario demo)
+  serving       serving.sensor_recent holds every Silver reading of its 7-day window
+                (needs SERVING_JDBC_URL, as in the spark-master and spark-streaming containers)
 
 --since / --until (UTC, on the Kafka timestamp) limit dq and latency to one run.
 """
@@ -23,14 +25,14 @@ import os
 import sys
 
 from benchmarks import evaluation as ev
-from lakehouse import sensor
+from lakehouse import sensor, serving, serving_jdbc
 from lakehouse.spark import get_spark, table_exists
 from lakehouse.tables import table
 
 BRONZE = table("bronze", sensor.BRONZE_TABLE)
 READINGS = table("silver", sensor.READING_TABLE)
 QUARANTINE = table("silver", sensor.QUARANTINE_TABLE)
-CHECKS = ("dq", "completeness", "latency", "gold", "alerts")
+CHECKS = ("dq", "completeness", "latency", "gold", "alerts", "serving")
 
 
 def window(args, column="b.kafka_ts"):
@@ -219,6 +221,26 @@ def check_alerts(spark):
     return report
 
 
+def check_serving(spark):
+    jdbc = serving.jdbc_settings()
+    if jdbc is None:
+        print("SERVING_JDBC_URL is not set: serving check skipped")
+        return {}
+    if not table_exists(spark, READINGS):
+        print(f"{READINGS} does not exist: is the sensor stream running?")
+        return {}
+    report = serving_jdbc.compare_recent(spark, jdbc, spark.table(READINGS))
+    report["ok"] = not report["gaps"]
+    section("Serving: sensor_recent vs Silver (readings missing from the 7-day window)")
+    window = report["window"] or ["", ""]
+    print(f"window {window[0]} .. {window[1]}: {report['silver_rows']} Silver reading(s), "
+          f"{report['serving_rows']} in sensor_recent")
+    table_print(["device", "missing"], sorted(report["gaps"].items()))
+    if report["gaps"]:
+        print("   re-run serving_export (or jobs/gold_to_serving.py) to copy them from Silver")
+    return report
+
+
 # ---- output ---------------------------------------------------------------------------------
 def section(title):
     print(f"\n=== {title} ===")
@@ -268,6 +290,8 @@ def main(argv=None):
             report["gold"] = check_gold(spark)
         if "alerts" in checks:
             report["alerts"] = check_alerts(spark)
+        if "serving" in checks:
+            report["serving"] = check_serving(spark)
     finally:
         spark.stop()
     print("\nEVAL_JSON " + json.dumps(report, default=str))

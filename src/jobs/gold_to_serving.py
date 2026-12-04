@@ -1,8 +1,15 @@
 """Copy Gold and Silver into the Postgres serving tables the web app reads.
 
 Every batch table of lakehouse.serving is rebuilt and replaced (JDBC truncate +
-insert, so the table definitions and grants stay). sensor_recent is not touched:
-the sensor stream keeps it up to date.
+insert, so the table definitions and grants stay).
+
+sensor_recent is kept up to date by the sensor stream. This job then re-syncs it:
+the last 7 days of Silver readings are upserted (rows already there are left
+alone), which fills anything the stream missed (Postgres down during a
+micro-batch, readings streamed before the serving database existed, a database
+re-created under an old checkpoint). Then Silver and sensor_recent are compared
+and the job fails if readings are still missing, so the Airflow task goes red.
+--skip-recent-sync leaves sensor_recent alone.
 
   spark-submit gold_to_serving.py            # needs SERVING_JDBC_URL, SERVING_DB_USER, SERVING_DB_PASSWORD
   spark-submit gold_to_serving.py --as-of 2026-01-10   # demo: "today" is a day inside the season
@@ -18,7 +25,7 @@ import sys
 from pyspark.sql import Window
 from pyspark.sql import functions as F
 
-from lakehouse import gold, sensor, serving
+from lakehouse import gold, sensor, serving, serving_jdbc
 from lakehouse.spark import get_spark, table_exists
 from lakehouse.tables import table
 
@@ -147,10 +154,35 @@ def write(df, target, jdbc):
      .option("password", jdbc["password"]).option("driver", jdbc["driver"]).save())
 
 
+def sync_sensor_recent(spark, jdbc):
+    """Upsert the last RECENT_DAYS of Silver readings into sensor_recent, then check none is missing.
+
+    Returns the comparison of lakehouse.serving_jdbc.compare_recent ({} when there
+    are no Silver readings yet).
+    """
+    readings_table = t("silver", sensor.READING_TABLE)
+    if not table_exists(spark, readings_table):
+        print("[serving.sensor_recent] no Silver readings yet: nothing to sync")
+        return {}
+    window, last = serving_jdbc.recent_window(spark.table(readings_table))
+    if last is None:
+        print("[serving.sensor_recent] Silver readings table is empty: nothing to sync")
+        return {}
+    window = window.cache()
+    serving_jdbc.upsert_recent(spark, window, jdbc, serving.SENSOR_SYNC_STAGE, ensure_stage=True)
+    report = serving_jdbc.compare_recent(spark, jdbc, window)
+    window.unpersist()
+    print(f"[serving.sensor_recent] re-synced from Silver: window {report['window'][0]} .. {report['window'][1]}, "
+          f"{report['silver_rows']} Silver reading(s), {report['serving_rows']} in sensor_recent")
+    return report
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Gold/Silver -> Postgres serving tables")
     ap.add_argument("--as-of", default=os.getenv("SERVING_AS_OF") or None,
                     help="YYYY-MM-DD: the day farm_status and season_info describe (default: today)")
+    ap.add_argument("--skip-recent-sync", action="store_true",
+                    help="do not re-sync serving.sensor_recent from Silver")
     args = ap.parse_args(argv)
     jdbc = serving.jdbc_settings()
     if jdbc is None:
@@ -165,6 +197,10 @@ def main(argv=None):
             write(df, serving.TABLES[name], jdbc)
             print(f"[serving.{name}] {df.count()} row(s)")
             df.unpersist()
+        if not args.skip_recent_sync:
+            gaps = sync_sensor_recent(spark, jdbc).get("gaps")
+            if gaps:
+                raise SystemExit(f"serving.sensor_recent is missing Silver readings after the re-sync: {gaps}")
     finally:
         spark.stop()
 

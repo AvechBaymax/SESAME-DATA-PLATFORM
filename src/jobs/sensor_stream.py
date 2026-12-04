@@ -27,7 +27,7 @@ import time
 from pyspark.sql import Window
 from pyspark.sql import functions as F
 
-from lakehouse import sensor, serving
+from lakehouse import sensor, serving, serving_jdbc
 from lakehouse.spark import create_or_evolve_table, ensure_namespace, get_spark
 from lakehouse.tables import table
 
@@ -146,33 +146,35 @@ def send_to_dlq(rejected, broker, topic):
     return rows.count()
 
 
+# Micro-batches in a row whose copy to serving.sensor_recent failed (see write_recent)
+SERVING_FAILURES = {"in_a_row": 0}
+
+
 def write_recent(spark, readings, jdbc):
     """Copy the batch's readings to serving.sensor_recent for the web app (last 7 days of data).
 
     The batch lands in a stage table, then one INSERT ... ON CONFLICT DO NOTHING
     moves it, so a replayed batch adds nothing. Postgres being down must not stop
-    the lakehouse stream, so a failure is logged and the batch goes on.
+    the lakehouse stream, so a failure is logged as an ERROR (with how many batches
+    in a row failed) and the batch goes on; the checkpoint still moves past it, and
+    the daily serving_export task (jobs/gold_to_serving.py) copies what was missed
+    from Silver.
     """
     if jdbc is None:
         return "serving off"
-    columns = serving.TABLES["sensor_recent"].column_names
     try:
-        (readings.select(*columns).write.format("jdbc").mode("overwrite").option("truncate", "true")
-         .option("url", jdbc["url"]).option("dbtable", serving.SENSOR_STAGE).option("user", jdbc["user"])
-         .option("password", jdbc["password"]).option("driver", jdbc["driver"]).save())
-        jvm = spark.sparkContext._jvm
-        jvm.java.lang.Class.forName(jdbc["driver"])
-        conn = jvm.java.sql.DriverManager.getConnection(jdbc["url"], jdbc["user"], jdbc["password"])
-        try:
-            statement = conn.createStatement()
-            for query in serving.recent_upsert_sql():
-                statement.executeUpdate(query)
-        finally:
-            conn.close()
-        return "serving updated"
+        serving_jdbc.upsert_recent(spark, readings, jdbc)
     except Exception as exc:  # noqa: BLE001 - serving is a copy; keep the stream going
-        print(f"[sensor_silver] serving.sensor_recent not updated: {exc}")
+        SERVING_FAILURES["in_a_row"] += 1
+        print(f"[sensor_silver] ERROR serving.sensor_recent not updated "
+              f"({SERVING_FAILURES['in_a_row']} batch(es) in a row; serving_export will copy them from Silver): "
+              f"{exc}", flush=True)
         return "serving failed"
+    if SERVING_FAILURES["in_a_row"]:
+        print(f"[sensor_silver] serving.sensor_recent writable again after "
+              f"{SERVING_FAILURES['in_a_row']} failed batch(es)", flush=True)
+        SERVING_FAILURES["in_a_row"] = 0
+    return "serving updated"
 
 
 def process_batch(args):
@@ -194,7 +196,7 @@ def process_batch(args):
         by_rule = {r["dq_rule"]: r["count"] for r in rejected.groupBy("dq_rule").count().collect()}
         print(f"[sensor_silver] batch {batch_id}: {batch_df.count()} message(s), "
               f"{readings.count()} reading(s), {sum(by_rule.values())} quarantined {by_rule}, "
-              f"{dlq} to DLQ, {recent}, {time.monotonic() - started:.1f} s")
+              f"{dlq} to DLQ, {recent}, {time.monotonic() - started:.1f} s", flush=True)
         for df in (readings, rejected, batch_df):
             df.unpersist()
     return handle
