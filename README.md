@@ -306,7 +306,7 @@ docker exec airflow-scheduler python -m common.init_serving --print-ddl
 | `field_operations`, `soil_layers` | operation; farm and soil layer | after `gold_build` |
 | `alerts` | alert (`gold.alert_event`) | after `gold_build` |
 | `data_quality_daily` | day and data-quality rule | after `gold_build` |
-| `sensor_recent` | 15-minute reading, last 7 days of data | by the sensor stream, each micro-batch |
+| `sensor_recent` | 15-minute reading, last 7 days of data | by the sensor stream, each micro-batch; re-synced from Silver by `serving_export` |
 | `device_health` (view) | device: last reading, battery, signal, 24-hour coverage | live, from `sensor_recent` |
 
 Task `serving_export` (`src/jobs/gold_to_serving.py`) runs after `gold_build` in

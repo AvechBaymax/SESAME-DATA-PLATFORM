@@ -590,7 +590,14 @@ common.init_serving --print-ddl` prints the DDL.
 - `weather_daily` puts NASA POWER and the plots' own sensors side by side.
 - `sensor_recent` (last 7 days of readings) is written by the sensor stream
   through an unlogged stage table and `INSERT … ON CONFLICT DO NOTHING`, so a
-  replayed batch adds nothing; `device_health` is a view on it.
+  replayed batch adds nothing; `device_health` is a view on it. A failed write
+  does not stop the stream (it logs an ERROR with the number of failed batches
+  in a row), so `serving_export` re-syncs the table after each `gold_build`:
+  the last 7 days of Silver go through a second stage table
+  (`_sensor_stage_sync`) with the same upsert, then the job fails if Silver
+  readings are still missing. This also fills the table when readings were
+  streamed before the serving database existed, or when the database was
+  re-created under an old stream checkpoint.
 - The batch tables are replaced after each `gold_build` (`serving_export`,
   JDBC truncate and insert); the web app may briefly see an empty table while
   one is being refilled.
