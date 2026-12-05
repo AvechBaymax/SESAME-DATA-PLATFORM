@@ -57,6 +57,8 @@ x-airflow-common: &airflow-common
     KAFKA_BROKER: kafka:29092
     OWM_API_KEY: ${OWM_API_KEY:-}
     WEB_DB_PASSWORD: ${WEB_DB_PASSWORD:-web_app_dev}
+    # Read-only login of Grafana (python -m common.init_grafana)
+    GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:-grafana_ro_dev}
   volumes:
     - ../../dags:/opt/airflow/dags
     - ../../logs:/opt/airflow/logs
@@ -242,6 +244,7 @@ services:
         python -m common.init_catalog &&
         python -m common.init_serving &&
         airflow db migrate &&
+        python -m common.init_grafana &&
         airflow pools set spark 1 "Spark jobs run one at a time on the single worker" &&
         airflow users create \
           --username admin --password admin \
@@ -278,8 +281,45 @@ services:
         condition: service_completed_successfully
     restart: always
 
+  # ---------------- Monitoring ----------------
+  # Grafana: dashboards and alert rules for the operators, provisioned from
+  # infrastructure/grafana (data sources, dashboards, alert rules). Reads Postgres
+  # with the read-only login grafana_ro: schemas serving and ops of the database
+  # sesame, and the DAG/task runs of the Airflow database.
+  grafana:
+    image: grafana/grafana:11.4.0
+    container_name: grafana
+    ports:
+      - "3000:3000"   # Grafana UI
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/sesame-pipeline-health.json
+      # Used by provisioning/datasources/sesame.yaml
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:-grafana_ro_dev}
+      # Used by provisioning/datasources/supabase.yaml (read-only role, session pooler)
+      SUPABASE_DB_HOST: ${SUPABASE_DB_HOST:-}
+      SUPABASE_DB_PORT: ${SUPABASE_DB_PORT:-5432}
+      SUPABASE_DB_NAME: ${SUPABASE_DB_NAME:-postgres}
+      SUPABASE_DB_USER: ${SUPABASE_DB_USER:-}
+      SUPABASE_DB_PASSWORD: ${SUPABASE_DB_PASSWORD:-}
+    volumes:
+      - ../grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-init:   # creates the grafana_ro login and the ops tables
+        condition: service_completed_successfully
+    restart: unless-stopped
+
 volumes:
   rustfs_data:
   kafka_data:
   postgres_data:
   spark_checkpoints:
+  grafana_data:
