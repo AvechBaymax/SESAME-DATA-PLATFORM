@@ -15,6 +15,11 @@ service in docker-compose, not Airflow):
        - rejected        -> MERGE into silver.quarantine_sensor on (kafka_partition, kafka_offset)
        - unreadable ones -> also sent to the Kafka DLQ topic sesame.sensor.raw.dlq
 
+Metrics for Grafana go to the Postgres schema ops (lakehouse.ops): one row per
+Silver micro-batch with its counts and latency, and the progress of both queries
+every PROGRESS_POLL_S seconds. Like serving.sensor_recent, a failed write is
+logged and never stops the stream.
+
   spark-submit sensor_stream.py                      # runs until stopped
   spark-submit sensor_stream.py --trigger "20 seconds"
   spark-submit sensor_stream.py --available-now      # process what is in Kafka, then stop
@@ -27,10 +32,11 @@ import time
 from pyspark.sql import Window
 from pyspark.sql import functions as F
 
-from lakehouse import sensor, serving
+from lakehouse import ops, sensor, serving
 from lakehouse.spark import create_or_evolve_table, ensure_namespace, get_spark
 from lakehouse.tables import table
 
+PROGRESS_POLL_S = 30   # how often the query progress is copied to ops.stream_progress
 BRONZE = table("bronze", sensor.BRONZE_TABLE)
 READINGS = table("silver", sensor.READING_TABLE)
 QUARANTINE = table("silver", sensor.QUARANTINE_TABLE)
@@ -146,6 +152,19 @@ def send_to_dlq(rejected, broker, topic):
     return rows.count()
 
 
+def execute_sql(spark, jdbc, statements):
+    """Run SQL statements on the serving Postgres through the driver's JDBC (no extra Python package)."""
+    jvm = spark.sparkContext._jvm
+    jvm.java.lang.Class.forName(jdbc["driver"])
+    conn = jvm.java.sql.DriverManager.getConnection(jdbc["url"], jdbc["user"], jdbc["password"])
+    try:
+        statement = conn.createStatement()
+        for query in statements:
+            statement.executeUpdate(query)
+    finally:
+        conn.close()
+
+
 def write_recent(spark, readings, jdbc):
     """Copy the batch's readings to serving.sensor_recent for the web app (last 7 days of data).
 
@@ -160,19 +179,76 @@ def write_recent(spark, readings, jdbc):
         (readings.select(*columns).write.format("jdbc").mode("overwrite").option("truncate", "true")
          .option("url", jdbc["url"]).option("dbtable", serving.SENSOR_STAGE).option("user", jdbc["user"])
          .option("password", jdbc["password"]).option("driver", jdbc["driver"]).save())
-        jvm = spark.sparkContext._jvm
-        jvm.java.lang.Class.forName(jdbc["driver"])
-        conn = jvm.java.sql.DriverManager.getConnection(jdbc["url"], jdbc["user"], jdbc["password"])
-        try:
-            statement = conn.createStatement()
-            for query in serving.recent_upsert_sql():
-                statement.executeUpdate(query)
-        finally:
-            conn.close()
+        execute_sql(spark, jdbc, serving.recent_upsert_sql())
         return "serving updated"
     except Exception as exc:  # noqa: BLE001 - serving is a copy; keep the stream going
         print(f"[sensor_silver] serving.sensor_recent not updated: {exc}")
         return "serving failed"
+
+
+# ---- metrics for Grafana (lakehouse.ops) -----------------------------------------------------
+
+def batch_times(batch_df):
+    """Kafka timestamps of a Bronze batch, as epoch seconds, for the latency metrics.
+
+    Returns min / max Kafka time, the 5th and 50th percentile of the Kafka time and
+    the 50th / 95th percentile of the Bronze delay (_ingested_at - Kafka time).
+    The Silver delay is computed later from the end of the batch: its 95th
+    percentile is (end - 5th percentile of the Kafka time).
+    """
+    kafka = F.col("kafka_ts").cast("double")
+    row = batch_df.agg(
+        F.min(kafka).alias("kafka_min"), F.max(kafka).alias("kafka_max"),
+        F.percentile_approx(kafka, [0.05, 0.5], 1000).alias("kafka_q"),
+        F.percentile_approx(F.col("_ingested_at").cast("double") - kafka, [0.5, 0.95], 1000).alias("bronze_q"),
+    ).first()
+    return row.asDict() if row else {}
+
+
+def batch_stats(times, finished, **counts):
+    """stream_batch columns of one micro-batch (times from batch_times, finished = epoch seconds)."""
+    kafka_q = times.get("kafka_q") or [None, None]
+    bronze_q = times.get("bronze_q") or [None, None]
+
+    def since(value):
+        return None if value is None else max(finished - value, 0.0)
+
+    return dict(counts, kafka_ts_min=times.get("kafka_min"), kafka_ts_max=times.get("kafka_max"),
+                bronze_latency_p50_s=bronze_q[0], bronze_latency_p95_s=bronze_q[1],
+                silver_latency_p50_s=since(kafka_q[1]), silver_latency_p95_s=since(kafka_q[0]),
+                silver_latency_max_s=since(times.get("kafka_min")))
+
+
+def write_ops(spark, jdbc, statements, what):
+    """Write metrics; like serving, a failure is logged and never stops the stream."""
+    if jdbc is None or not statements:
+        return
+    try:
+        execute_sql(spark, jdbc, statements)
+    except Exception as exc:  # noqa: BLE001 - metrics only
+        print(f"[sensor_stream] {what} not written to {ops.SCHEMA}: {exc}")
+
+
+class ProgressRecorder:
+    """Copies StreamingQueryProgress of the stream queries to ops.stream_progress."""
+
+    def __init__(self, spark, queries, jdbc):
+        self.spark, self.queries, self.jdbc = spark, queries, jdbc
+        self.last = {}           # query name -> timestamp of the last progress written
+        self.pruned = 0.0
+
+    def record(self):
+        statements = []
+        for query in self.queries:
+            for progress in query.recentProgress:
+                row = ops.progress_row(query.name, progress)
+                if row and row["progress_ts"] > self.last.get(query.name, ""):
+                    statements.append(ops.progress_statement(row))
+                    self.last[query.name] = row["progress_ts"]
+        if time.monotonic() - self.pruned > 3600:
+            statements += ops.prune_statements()
+            self.pruned = time.monotonic()
+        write_ops(self.spark, self.jdbc, statements, "stream progress")
 
 
 def process_batch(args):
@@ -184,17 +260,26 @@ def process_batch(args):
         if devices is None:
             print(f"[sensor_silver] batch {batch_id}: {DEVICES} not built yet, device check skipped")
         batch_df.persist()
+        jdbc = serving.jdbc_settings()
+        times = batch_times(batch_df)
         readings, rejected = classify(spark, batch_df, devices)
         readings.persist()
         rejected.persist()
         merge_new(spark, readings, READINGS, sensor.READING_KEYS, "sensor_readings_batch")
         merge_new(spark, rejected, QUARANTINE, sensor.QUARANTINE_KEYS, "sensor_quarantine_batch")
         dlq = send_to_dlq(rejected, args.broker, args.dlq_topic)
-        recent = write_recent(spark, readings, serving.jdbc_settings())
+        recent = write_recent(spark, readings, jdbc)
         by_rule = {r["dq_rule"]: r["count"] for r in rejected.groupBy("dq_rule").count().collect()}
-        print(f"[sensor_silver] batch {batch_id}: {batch_df.count()} message(s), "
-              f"{readings.count()} reading(s), {sum(by_rule.values())} quarantined {by_rule}, "
-              f"{dlq} to DLQ, {recent}, {time.monotonic() - started:.1f} s")
+        messages, accepted = batch_df.count(), readings.count()
+        duration = time.monotonic() - started
+        print(f"[sensor_silver] batch {batch_id}: {messages} message(s), "
+              f"{accepted} reading(s), {sum(by_rule.values())} quarantined {by_rule}, "
+              f"{dlq} to DLQ, {recent}, {duration:.1f} s")
+        finished = time.time()
+        stats = batch_stats(times, finished, messages=messages, readings=accepted,
+                            quarantined=sum(by_rule.values()), sent_to_dlq=dlq,
+                            duration_s=round(duration, 3), serving_status=recent)
+        write_ops(spark, jdbc, ops.batch_statements(finished, batch_id, stats, by_rule), "batch metrics")
         for df in (readings, rejected, batch_df):
             df.unpersist()
     return handle
@@ -235,10 +320,14 @@ def main(argv=None):
     if args.available_now:
         bronze.awaitTermination()  # Silver then sees every Bronze snapshot written by this run
     silver = start_silver(spark, args)
+    recorder = ProgressRecorder(spark, (bronze, silver), serving.jdbc_settings())
     if args.available_now:
         silver.awaitTermination()
     else:
-        spark.streams.awaitAnyTermination()
+        # Wake up every PROGRESS_POLL_S to copy the query progress to ops.stream_progress
+        while not spark.streams.awaitAnyTermination(PROGRESS_POLL_S):
+            recorder.record()
+    recorder.record()
     for query in (bronze, silver):
         if query.exception():
             raise query.exception()
