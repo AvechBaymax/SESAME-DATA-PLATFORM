@@ -9,6 +9,7 @@ On the Postgres server of Airflow (same admin login) it makes sure that:
   - schema serving belongs to data_platform and web_app may read it
   - schema app belongs to web_app (its tables are the web app's) and data_platform may read it
   - the serving tables and the device_health view exist (lakehouse.serving)
+  - schema ops (stream metrics for Grafana, lakehouse.ops) belongs to data_platform
 """
 import argparse
 import os
@@ -18,7 +19,7 @@ import psycopg2
 from psycopg2 import sql
 
 from common.init_catalog import admin_dsn
-from lakehouse import serving
+from lakehouse import ops, serving
 
 
 def _dsn_for(dsn, database):
@@ -55,9 +56,12 @@ def setup_schemas(cur):
     ]
     for statement in statements:
         cur.execute(statement)
+    # Stream metrics for Grafana (lakehouse.ops), written by the sensor stream
+    cur.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {} AUTHORIZATION {}").format(
+        sql.Identifier(ops.SCHEMA), data))
     # Serving tables belong to data_platform, so it can truncate and refill them
     cur.execute(sql.SQL("SET ROLE {}").format(data))
-    for statement in serving.ddl_statements():
+    for statement in serving.ddl_statements() + ops.ddl_statements():
         cur.execute(statement)
     cur.execute("RESET ROLE")
     cur.execute(sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO {}").format(srv, web))
