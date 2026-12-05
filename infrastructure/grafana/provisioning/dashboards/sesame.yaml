@@ -1,0 +1,14 @@
+# Dashboards are files in infrastructure/grafana/dashboards (mounted at /etc/grafana/dashboards).
+# Edit a dashboard in the UI, then "Export > Save to file" and replace the JSON here.
+apiVersion: 1
+
+providers:
+  - name: sesame
+    folder: Sesame
+    type: file
+    disableDeletion: true
+    allowUiUpdates: true
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/dashboards
+      foldersFromFilesStructure: false

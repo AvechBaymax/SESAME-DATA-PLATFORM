@@ -18,7 +18,7 @@ docker compose --env-file .env -f infrastructure/docker/docker-compose.yml up -d
 
 The stack: RustFS (object storage), Postgres (Airflow metadata and the Iceberg
 catalog), Kafka, a Spark master and worker, the sensor stream
-(`spark-streaming`) and Airflow.
+(`spark-streaming`), Airflow and Grafana.
 
 One Dockerfile (`infrastructure/docker/dockerfile`) builds two images that
 share the same extra Spark jars in `/opt/spark/extra-jars`:
@@ -63,6 +63,7 @@ docker exec spark-master /opt/spark/bin/spark-submit \
 | Kafka (from the host) | localhost:9092 |
 | Sensor stream (Spark UI, Structured Streaming tab) | http://localhost:4040 |
 | Serving database for the web app (Postgres) | localhost:5433, database `sesame` |
+| Grafana (monitoring dashboards, see `docs/monitoring.md`) | http://localhost:3000 (admin / admin) |
 
 The Postgres user and password (`airflow` / `airflow`) and the Airflow admin
 login are local development defaults; production uses separate secrets.
@@ -334,7 +335,17 @@ docker exec spark-master /opt/spark/bin/spark-submit --master spark://spark-mast
 docker exec airflow-scheduler python -m benchmarks.serving_bench --host postgres --port 5432
 ```
 
-## OpenSesame dashboard
+## Monitoring (Grafana)
+
+Grafana (http://localhost:3000) is provisioned from `infrastructure/grafana/`:
+three dashboards (pipeline health, data quality and devices, stream benchmark) and
+six alert rules for the operators. It reads Postgres with the read-only login
+`grafana_ro`: the serving tables, the Airflow DAG and task runs, and schema `ops`,
+where the sensor stream writes one row per micro-batch (counts, rejects per rule,
+latency) and its query progress (rates, Kafka backlog). Details, demo notes and
+how to change a dashboard: `docs/monitoring.md`.
+
+## Sesame farm monitoring dashboard
 
 `web/` is the OpenSesame front end: plain HTML/CSS/JS (no build step) with
 five pages routed in the browser:
