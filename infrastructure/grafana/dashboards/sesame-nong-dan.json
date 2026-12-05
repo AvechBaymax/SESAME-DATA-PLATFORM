@@ -1,0 +1,1677 @@
+{
+  "uid": "sesame-nong-dan",
+  "title": "Ruộng mè của tôi",
+  "description": "Bảng theo dõi dành cho bà con: ruộng có ổn không, có cần tưới không, và cần làm gì.",
+  "tags": [
+    "sesame",
+    "nong-dan"
+  ],
+  "timezone": "browser",
+  "editable": true,
+  "graphTooltip": 1,
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "",
+  "fiscalYearStartMonth": 0,
+  "liveNow": false,
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timepicker": {
+    "hidden": true
+  },
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "season",
+        "label": "Chọn ruộng",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "supabase-pg"
+        },
+        "query": "SELECT season_id AS __value, 'Ruộng ' || replace(farm_id, 'BINHTHUAN_', 'số ') || ' · gieo ngày ' || to_char(planting_date, 'DD/MM/YYYY') AS __text FROM serving.season_info ORDER BY farm_id",
+        "definition": "SELECT season_id AS __value, 'Ruộng ' || replace(farm_id, 'BINHTHUAN_', 'số ') || ' · gieo ngày ' || to_char(planting_date, 'DD/MM/YYYY') AS __text FROM serving.season_info ORDER BY farm_id",
+        "refresh": 1,
+        "includeAll": false,
+        "multi": false,
+        "sort": 0,
+        "options": [],
+        "hide": 0,
+        "current": {}
+      }
+    ]
+  },
+  "links": [
+    {
+      "title": "Sesame dashboards",
+      "type": "dashboards",
+      "tags": [
+        "sesame"
+      ],
+      "asDropdown": true,
+      "includeVars": false,
+      "keepTime": true,
+      "icon": "external link",
+      "targetBlank": false,
+      "tooltip": "",
+      "url": ""
+    }
+  ],
+  "panels": [
+    {
+      "type": "text",
+      "title": "Cách xem",
+      "options": {
+        "mode": "markdown",
+        "content": "**Chọn ruộng** ở ô phía trên. Màu **xanh** là ổn, **cam** là cần để ý, **đỏ** là cần làm ngay.  \n**Nước cây hút được** cho biết đất còn bao nhiêu nước mà cây dễ hút: 100 % là đất đủ ẩm, về **0 %** là cây bắt đầu thiếu nước và cần tưới. 1 mm nước = 1 lít trên mỗi m² = 1 m³ trên mỗi 1.000 m². Số liệu là của ngày có dữ liệu mới nhất; biểu đồ tính theo số ngày sau gieo.",
+        "code": {
+          "language": "plaintext",
+          "showLineNumbers": false,
+          "showMiniMap": false
+        }
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "supabase-pg"
+      },
+      "id": 1,
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "type": "row",
+      "id": 2,
+      "title": "Hôm nay ruộng thế nào?",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 4
+      },
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "title": "Tình trạng ruộng",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "supabase-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "supabase-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT status_color AS status FROM serving.farm_status WHERE season_id = '$season'"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "–",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "normal": {
+                  "text": "Ổn",
+                  "color": "green",
+                  "index": 0
+                },
+                "water_stress": {
+                  "text": "Thiếu nước",
+                  "color": "orange",
+                  "index": 1
+                },
+                "waterlogged": {
+                  "text": "Ngập úng",
+                  "color": "blue",
+                  "index": 2
+                },
+                "alert": {
+                  "text": "Cần xử lý ngay",
+                  "color": "red",
+                  "index": 3
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false
+      },
+      "id": 3,
+      "gridPos": {
+        "h": 5,
+        "w": 5,
+        "x": 0,
+        "y": 5
+      }
+    },
+    {
+      "type": "gauge",
+      "title": "Nước cây hút được",
+      "description": "0 % = cây bắt đầu thiếu nước. Dưới 20 % nên tưới.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "supabase-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "supabase-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT round(100 * greatest(0, 1 - depletion_mm / nullif(raw_mm, 0))) AS \"nước\" FROM (SELECT * FROM serving.season_daily WHERE season_id = '$season' ORDER BY date DESC LIMIT 1) d"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 20
+              },
+              {
+                "color": "green",
+                "value": 40
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "–",
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "auto",
+        "wideLayout": true,
+        "showPercentChange": false
+      },
+      "id": 4,
+      "gridPos": {
+        "h": 5,
+        "w": 5,
+        "x": 5,
+        "y": 5
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Có cần tưới không?",
+      "description": "Theo lượng nước đã mất khỏi tầng rễ so với ngưỡng cây bắt đầu thiếu nước.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "supabase-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "supabase-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT CASE WHEN depletion_mm >= raw_mm THEN 'now' WHEN depletion_mm >= 0.8 * raw_mm THEN 'soon' ELSE 'no' END AS tuoi FROM (SELECT * FROM serving.season_daily WHERE season_id = '$season' ORDER BY date DESC LIMIT 1) d"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "–",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "now": {
+                  "text": "Cần tưới ngay",
+                  "color": "red",
+                  "index": 0
+                },
+                "soon": {
+                  "text": "Sắp cần tưới (1–2 ngày)",
+                  "color": "orange",
+                  "index": 1
+                },
+                "no": {
+                  "text": "Chưa cần tưới",
+                  "color": "green",
+                  "index": 2
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false
+      },
+      "id": 5,
+      "gridPos": {
+        "h": 5,
+        "w": 5,
+        "x": 10,
+        "y": 5
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Lượng nước cần tưới",
+      "description": "Lượng nước để đưa đất về đủ ẩm khi cần tưới (0 = chưa cần tưới). 1 mm = 1 m³ cho mỗi 1.000 m².",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "supabase-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "supabase-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT CASE WHEN depletion_mm >= 0.8 * raw_mm THEN round(depletion_mm::numeric, 0) ELSE 0 END AS \"m3\" FROM (SELECT * FROM serving.season_daily WHERE season_id = '$season' ORDER BY date DESC LIMIT 1) d"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: m³ / 1.000 m²",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "–",
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "auto",
+        "wideLayout": true,
+        "showPercentChange": false
+      },
+      "id": 6,
+      "gridPos": {
+        "h": 5,
+        "w": 4,
+        "x": 15,
+        "y": 5
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Cảnh báo đang có",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "supabase-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "supabase-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) FROM serving.alerts WHERE season_id = '$season' AND ongoing AND rule <> 'operation_due'"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "–",
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "auto",
+        "wideLayout": true,
+        "showPercentChange": false
+      },
+      "id": 7,
+      "gridPos": {
+        "h": 5,
+        "w": 5,
+        "x": 19,
+        "y": 5
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Cây đang ở giai đoạn",
+      "description": "Lúc ra hoa, đậu trái cây cần nước nhất và sợ nắng nóng nhất.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "supabase-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "supabase-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT stage FROM serving.farm_status WHERE season_id = '$season'"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "–",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "initial": {
+                  "text": "Cây con",
+                  "color": "green",
+                  "index": 0
+                },
+                "development": {
+                  "text": "Cây đang lớn",
+                  "color": "green",
+                  "index": 1
+                },
+                "mid_season": {
+                  "text": "Ra hoa, đậu trái",
+                  "color": "purple",
+                  "index": 2
+                },
+                "late_season": {
+                  "text": "Trái chín, sắp thu hoạch",
+                  "color": "orange",
+                  "index": 3
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false
+      },
+      "id": 8,
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 0,
+        "y": 10
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Ngày thứ mấy sau gieo",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "supabase-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "supabase-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT das FROM serving.farm_status WHERE season_id = '$season'"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: / 75 ngày",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "–",
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "auto",
+        "wideLayout": true,
+        "showPercentChange": false
+      },
+      "id": 9,
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 8,
+        "y": 10
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Số liệu của ngày",
+      "description": "Ngày có số liệu mới nhất của ruộng này.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "supabase-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "supabase-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT to_char(as_of_date, 'DD/MM/YYYY') AS ngay FROM serving.farm_status WHERE season_id = '$season'"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "–",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {}
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": true,
+        "showPercentChange": false
+      },
+      "id": 10,
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 16,
+        "y": 10
+      }
+    },
+    {
+      "type": "row",
+      "id": 11,
+      "title": "Việc cần làm",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 14
+      },
+      "panels": []
+    },
+    {
+      "type": "table",
+      "title": "Cảnh báo",
+      "description": "Các cảnh báo về nước, nắng nóng, mưa lúc thu hoạch và cảm biến.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "supabase-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "supabase-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT to_char(start_date, 'DD/MM/YYYY') AS \"từ ngày\", to_char(end_date, 'DD/MM/YYYY') AS \"đến ngày\", CASE severity WHEN 'critical' THEN 'Nguy hiểm' WHEN 'warning' THEN 'Chú ý' ELSE 'Nhắc việc' END AS \"mức độ\", message AS \"nội dung\" FROM serving.alerts WHERE season_id = '$season' AND rule <> 'operation_due' ORDER BY start_date DESC, end_date DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false,
+            "filterable": true
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "mức độ"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "Nguy hiểm": {
+                        "color": "red",
+                        "index": 0,
+                        "text": "Nguy hiểm"
+                      },
+                      "Chú ý": {
+                        "color": "orange",
+                        "index": 1,
+                        "text": "Chú ý"
+                      },
+                      "Nhắc việc": {
+                        "color": "blue",
+                        "index": 2,
+                        "text": "Nhắc việc"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "nội dung"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto",
+                  "wrapText": true
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "từ ngày"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 105
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "đến ngày"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 105
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "mức độ"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 95
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "fields": ""
+        }
+      },
+      "id": 12,
+      "gridPos": {
+        "h": 11,
+        "w": 12,
+        "x": 0,
+        "y": 15
+      }
+    },
+    {
+      "type": "table",
+      "title": "Lịch chăm sóc",
+      "description": "Theo hướng dẫn trồng mè của đối tác. Lượng phân tính cho mỗi 1.000 m².",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "supabase-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "supabase-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT to_char(planned_date, 'DD/MM/YYYY') AS \"ngày\", das AS \"ngày thứ\", CASE op_type WHEN 'sowing' THEN 'Gieo hạt: ' || round((details::jsonb->>'seed_rate_kg_ha')::numeric / 10, 1) || ' kg hạt / 1.000 m², hàng cách hàng ' || (details::jsonb->>'row_spacing_cm') || ' cm' WHEN 'fertilizer' THEN (CASE details::jsonb->>'application' WHEN 'basal' THEN 'Bón lót' ELSE 'Bón thúc' END) || ' (cho 1.000 m²): ' || (SELECT string_agg((CASE p.key WHEN 'urea' THEN 'urê' WHEN 'kcl' THEN 'KCl' WHEN 'super_lan' THEN 'super lân' WHEN 'lime' THEN 'vôi' WHEN 'organic_microbial' THEN 'phân hữu cơ vi sinh' ELSE p.key END) || ' ' || round(p.value::numeric / 10, 1) || ' kg', ', ') FROM jsonb_each_text(details::jsonb->'products_kg_ha') p) WHEN 'weed_control' THEN 'Làm cỏ (nhổ tay hoặc thuốc tiền nảy mầm)' WHEN 'harvest' THEN 'Thu hoạch khi 2/3 số quả và lá đã chuyển vàng' WHEN 'irrigation' THEN 'Tưới' WHEN 'spraying' THEN 'Phun thuốc' ELSE op_type END AS \"việc cần làm\", CASE status WHEN 'done' THEN 'Đã làm' ELSE 'Chưa làm' END AS \"trạng thái\" FROM serving.field_operations WHERE season_id = '$season' ORDER BY das, op_type"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false,
+            "filterable": true
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "trạng thái"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "Đã làm": {
+                        "color": "green",
+                        "index": 0,
+                        "text": "Đã làm"
+                      },
+                      "Chưa làm": {
+                        "color": "orange",
+                        "index": 1,
+                        "text": "Chưa làm"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "việc cần làm"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto",
+                  "wrapText": true
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ngày"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 105
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ngày thứ"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "trạng thái"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 95
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "fields": ""
+        }
+      },
+      "id": 13,
+      "gridPos": {
+        "h": 11,
+        "w": 12,
+        "x": 12,
+        "y": 15
+      }
+    },
+    {
+      "type": "row",
+      "id": 14,
+      "title": "Nước, mưa và nắng trong mùa (theo ngày sau gieo)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 26
+      },
+      "panels": []
+    },
+    {
+      "type": "trend",
+      "title": "Nước cây hút được theo từng ngày",
+      "description": "Vùng đỏ: cây thiếu nước. Trục ngang là số ngày kể từ ngày gieo.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "supabase-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "supabase-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT das AS \"ngày sau gieo\", round(100 * greatest(0, 1 - depletion_mm / nullif(raw_mm, 0))) AS \"nước cây hút được\" FROM serving.season_daily WHERE season_id = '$season' ORDER BY das"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 20,
+            "pointSize": 5,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "barAlignment": 0,
+            "gradientMode": "none",
+            "lineInterpolation": "linear",
+            "axisCenteredZero": false,
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "thresholdsStyle": {
+              "mode": "line+area"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 20
+              },
+              {
+                "color": "transparent",
+                "value": 40
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "nước cây hút được"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ngày sau gieo"
+            },
+            "properties": [
+              {
+                "id": "custom.axisLabel",
+                "value": "ngày sau gieo"
+              },
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "xField": "ngày sau gieo"
+      },
+      "id": 15,
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 27
+      }
+    },
+    {
+      "type": "trend",
+      "title": "Mưa và nước tưới mỗi ngày",
+      "description": "1 mm = 1 lít trên mỗi m². Tổng cả mùa ở chú thích.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "supabase-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "supabase-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT das AS \"ngày sau gieo\", precip_mm AS \"mưa\", irrigation_mm AS \"tưới\" FROM serving.season_daily WHERE season_id = '$season' ORDER BY das"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: mm",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 80,
+            "pointSize": 5,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "barAlignment": 0,
+            "gradientMode": "none",
+            "lineInterpolation": "linear",
+            "axisCenteredZero": false,
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "mưa"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tưới"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ngày sau gieo"
+            },
+            "properties": [
+              {
+                "id": "custom.axisLabel",
+                "value": "ngày sau gieo"
+              },
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "sum"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "xField": "ngày sau gieo"
+      },
+      "id": 16,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 35
+      }
+    },
+    {
+      "type": "trend",
+      "title": "Nhiệt độ cao nhất trong ngày",
+      "description": "Trên 35 °C lúc ra hoa dễ làm rụng hoa, giảm số trái.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "supabase-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "supabase-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT das AS \"ngày sau gieo\", tmax_c AS \"nhiệt độ cao nhất\" FROM serving.season_daily WHERE season_id = '$season' ORDER BY das"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "pointSize": 5,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "barAlignment": 0,
+            "gradientMode": "none",
+            "lineInterpolation": "linear",
+            "axisCenteredZero": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "thresholdsStyle": {
+              "mode": "line+area"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "scaleDistribution": {
+              "type": "linear"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 35
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "nhiệt độ cao nhất"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ngày sau gieo"
+            },
+            "properties": [
+              {
+                "id": "custom.axisLabel",
+                "value": "ngày sau gieo"
+              },
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "xField": "ngày sau gieo"
+      },
+      "id": 17,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 35
+      }
+    },
+    {
+      "type": "row",
+      "id": 18,
+      "title": "Tất cả các ruộng",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 43
+      },
+      "panels": []
+    },
+    {
+      "type": "table",
+      "title": "So sánh các ruộng",
+      "description": "\"Cả mùa được đủ nước\" = cây dùng được bao nhiêu phần trăm lượng nước nó cần; dưới 80 % là năng suất có thể giảm.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "supabase-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "supabase-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT 'Ruộng ' || replace(s.farm_id, 'BINHTHUAN_', 'số ') AS \"ruộng\", CASE status_color WHEN 'normal' THEN 'Ổn' WHEN 'water_stress' THEN 'Thiếu nước' WHEN 'waterlogged' THEN 'Ngập úng' WHEN 'alert' THEN 'Cần xử lý ngay' ELSE 'Chưa có dữ liệu' END AS \"tình trạng\", CASE stage WHEN 'initial' THEN 'Cây con' WHEN 'development' THEN 'Cây đang lớn' WHEN 'mid_season' THEN 'Ra hoa, đậu trái' WHEN 'late_season' THEN 'Trái chín, sắp thu hoạch' ELSE stage END AS \"giai đoạn\", round(100 * greatest(0, 1 - f.depletion_pct_taw / 100.0 / nullif((SELECT raw_mm / nullif(taw_mm, 0) FROM serving.season_daily d WHERE d.season_id = f.season_id ORDER BY date DESC LIMIT 1), 0))) AS \"nước cây hút được\", f.open_alerts AS \"cảnh báo đang có\", round(100 * s.eta_etc_ratio) AS \"cả mùa được đủ nước\", round(s.irrigation_total_mm) AS \"đã tưới (m³/1.000 m²)\", round(s.precip_total_mm) AS \"mưa (mm)\" FROM serving.farm_status f JOIN serving.season_summary s ON s.season_id = f.season_id ORDER BY s.farm_id"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false,
+            "filterable": true
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tình trạng"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "Ổn": {
+                        "color": "green",
+                        "index": 0,
+                        "text": "Ổn"
+                      },
+                      "Thiếu nước": {
+                        "color": "orange",
+                        "index": 1,
+                        "text": "Thiếu nước"
+                      },
+                      "Ngập úng": {
+                        "color": "blue",
+                        "index": 2,
+                        "text": "Ngập úng"
+                      },
+                      "Cần xử lý ngay": {
+                        "color": "red",
+                        "index": 3,
+                        "text": "Cần xử lý ngay"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "nước cây hút được"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 20
+                    },
+                    {
+                      "color": "green",
+                      "value": 40
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "cả mùa được đủ nước"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 80
+                    },
+                    {
+                      "color": "green",
+                      "value": 95
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "fields": ""
+        }
+      },
+      "id": 19,
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 44
+      }
+    }
+  ]
+}
