@@ -31,12 +31,15 @@ COPY infrastructure/spark/spark-defaults.conf /opt/spark/conf/spark-defaults.con
 FROM apache/airflow:2.10.5-python3.10 AS airflow
 
 USER root
+# The JDK folder is named after the CPU (amd64 on Intel/AMD, arm64 on Apple
+# Silicon); the link gives JAVA_HOME one path that works on both
 RUN apt-get update \
     && apt-get install -y --no-install-recommends openjdk-17-jre-headless procps \
     && apt-get clean \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -s "/usr/lib/jvm/java-17-openjdk-$(dpkg --print-architecture)" /usr/lib/jvm/java-17
 
-ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 \
+ENV JAVA_HOME=/usr/lib/jvm/java-17 \
     SPARK_CONF_DIR=/opt/spark/conf \
     PYTHONPATH=/opt/airflow/src
 
