@@ -1,0 +1,28 @@
+# Supabase (hosted Postgres) as a Grafana data source, read-only.
+#
+# The connection comes from the root .env (SUPABASE_DB_*), so no secret is in Git.
+# Use the connection pooler of the project (Supabase dashboard > Connect > Session
+# pooler): the direct host db.<project>.supabase.co is IPv6-only and often not
+# reachable from Docker. The pooler user is <role>.<project-ref>.
+# Create the read-only role first: see "Supabase" in docs/monitoring.md.
+#
+# While SUPABASE_DB_HOST is empty the data source exists but its health check fails;
+# the rest of Grafana is not affected.
+apiVersion: 1
+
+datasources:
+  - name: Supabase
+    uid: supabase-pg
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: ${SUPABASE_DB_HOST}:${SUPABASE_DB_PORT}
+    user: ${SUPABASE_DB_USER}
+    editable: false
+    jsonData:
+      database: ${SUPABASE_DB_NAME}
+      sslmode: require
+      postgresVersion: 1500
+      timescaledb: false
+      maxOpenConns: 3
+    secureJsonData:
+      password: ${SUPABASE_DB_PASSWORD}
