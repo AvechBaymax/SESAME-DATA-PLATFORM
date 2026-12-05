@@ -1,0 +1,40 @@
+# Grafana data sources, loaded at start-up. Both use the read-only login grafana_ro,
+# created by airflow-init (python -m common.init_grafana).
+apiVersion: 1
+
+datasources:
+  # Serving database: schema serving (copied from Gold, sensor_recent from the stream)
+  # and schema ops (metrics of the sensor stream, lakehouse/ops.py)
+  - name: Sesame serving
+    uid: sesame-pg
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: postgres:5432
+    user: grafana_ro
+    isDefault: true
+    editable: false
+    jsonData:
+      database: sesame
+      sslmode: disable
+      postgresVersion: 1500
+      timescaledb: false
+      maxOpenConns: 5
+    secureJsonData:
+      password: ${GRAFANA_DB_PASSWORD}
+
+  # Airflow metadata: dag_run and task_instance only
+  - name: Airflow metadata
+    uid: airflow-pg
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: postgres:5432
+    user: grafana_ro
+    editable: false
+    jsonData:
+      database: airflow
+      sslmode: disable
+      postgresVersion: 1500
+      timescaledb: false
+      maxOpenConns: 2
+    secureJsonData:
+      password: ${GRAFANA_DB_PASSWORD}
