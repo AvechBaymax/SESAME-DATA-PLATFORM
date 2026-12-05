@@ -59,4 +59,4 @@ Thumbs.db
 !dags/.gitkeep
 !jobs/.gitkeep
 !plugins/.gitkeep
- 
+.venv311/
