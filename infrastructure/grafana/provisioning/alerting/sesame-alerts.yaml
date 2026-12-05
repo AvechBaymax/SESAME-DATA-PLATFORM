@@ -1,0 +1,231 @@
+# Grafana alert rules for the operators of the platform (field alerts for growers are
+# in gold.alert_event). Every query returns one row (time, value); the rule fires when
+# the value crosses the threshold for the "for" duration.
+#
+# Notifications go to the default contact point. To get them in Slack or Telegram, add a
+# contact point in the UI (Alerting > Contact points) and make it the default policy.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: sesame-stream
+    folder: Sesame
+    interval: 1m
+    rules:
+      - uid: sesame-stream-down
+        title: Sensor stream down
+        condition: C
+        for: 2m
+        noDataState: NoData
+        execErrState: Error
+        labels: {severity: critical, component: sensor-stream}
+        annotations:
+          summary: "No progress from the sensor stream for {{ humanizeDuration $values.B.Value }}."
+          description: >-
+            Spark reports progress every trigger and about every 10 s while idle. Check
+            `docker logs spark-streaming`; restarting the service resumes from its checkpoint.
+        data:
+          - refId: A
+            datasourceUid: sesame-pg
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              editorMode: code
+              format: time_series
+              rawQuery: true
+              rawSql: >-
+                SELECT now() AS time, extract(epoch FROM now() - max(progress_ts)) AS value
+                FROM ops.stream_progress HAVING count(*) > 0
+          - refId: B
+            datasourceUid: __expr__
+            model: {refId: B, type: reduce, expression: A, reducer: last}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [300]}}]
+
+      - uid: sesame-stream-rejects-high
+        title: Many sensor messages rejected
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning, component: data-quality}
+        annotations:
+          summary: "{{ humanize $values.B.Value }} % of the sensor messages of the last hour were rejected."
+          description: >-
+            More than 5 % of at least 200 messages broke a quality rule. See the dashboard
+            "Sesame · Data quality & devices" for the rule, and silver.quarantine_sensor for the messages.
+        data:
+          - refId: A
+            datasourceUid: sesame-pg
+            relativeTimeRange: {from: 3600, to: 0}
+            model:
+              refId: A
+              editorMode: code
+              format: time_series
+              rawQuery: true
+              rawSql: >-
+                SELECT now() AS time, 100.0 * sum(quarantined) / sum(messages) AS value
+                FROM ops.stream_batch WHERE recorded_at > now() - interval '1 hour'
+                HAVING sum(messages) >= 200
+          - refId: B
+            datasourceUid: __expr__
+            model: {refId: B, type: reduce, expression: A, reducer: last}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [5]}}]
+
+      - uid: sesame-stream-lagging
+        title: Sensor stream falling behind Kafka
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning, component: sensor-stream}
+        annotations:
+          summary: "The Bronze query is {{ humanize $values.B.Value }} messages behind Kafka."
+          description: >-
+            The backlog stayed above 50 000 messages for 10 minutes. Kafka keeps messages for 7 days;
+            give the stream more cores or a shorter trigger before they expire.
+        data:
+          - refId: A
+            datasourceUid: sesame-pg
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              editorMode: code
+              format: time_series
+              rawQuery: true
+              rawSql: >-
+                SELECT now() AS time, offsets_behind_max AS value FROM ops.stream_progress
+                WHERE query_name = 'sensor_bronze' AND progress_ts > now() - interval '10 minutes'
+                ORDER BY progress_ts DESC LIMIT 1
+          - refId: B
+            datasourceUid: __expr__
+            model: {refId: B, type: reduce, expression: A, reducer: last}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [50000]}}]
+
+      - uid: sesame-device-silent
+        title: Sensor node went silent
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning, component: devices}
+        annotations:
+          summary: "{{ humanize $values.B.Value }} sensor node(s) sent nothing for more than 30 minutes."
+          description: >-
+            Only nodes that sent data in the last day count, so the old readings of a backfilled
+            demo season do not fire this rule. See "Device health" for battery and signal.
+        data:
+          - refId: A
+            datasourceUid: sesame-pg
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              editorMode: code
+              format: time_series
+              rawQuery: true
+              rawSql: >-
+                SELECT now() AS time, count(*) AS value FROM serving.device_health
+                WHERE minutes_since_last > 30 AND last_seen_ts > now() - interval '1 day'
+          - refId: B
+            datasourceUid: __expr__
+            model: {refId: B, type: reduce, expression: A, reducer: last}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [0]}}]
+
+  - orgId: 1
+    name: sesame-batch
+    folder: Sesame
+    interval: 5m
+    rules:
+      - uid: sesame-airflow-task-failed
+        title: Airflow task failed
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning, component: airflow}
+        annotations:
+          summary: "{{ humanize $values.B.Value }} Sesame task(s) failed in the last 24 hours."
+          description: >-
+            A task of sesame_ingest_daily or sesame_poc_bootstrap failed after its retries.
+            Open the Airflow UI (http://localhost:8080), read the task log, fix it and clear the task.
+        data:
+          - refId: A
+            datasourceUid: airflow-pg
+            relativeTimeRange: {from: 86400, to: 0}
+            model:
+              refId: A
+              editorMode: code
+              format: time_series
+              rawQuery: true
+              rawSql: >-
+                SELECT now() AS time, count(*) AS value FROM task_instance
+                WHERE dag_id IN ('sesame_ingest_daily', 'sesame_poc_bootstrap')
+                AND state IN ('failed', 'upstream_failed') AND end_date > now() - interval '24 hours'
+          - refId: B
+            datasourceUid: __expr__
+            model: {refId: B, type: reduce, expression: A, reducer: last}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [0]}}]
+
+      - uid: sesame-serving-stale
+        title: Serving layer not refreshed
+        condition: C
+        for: 30m
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning, component: serving}
+        annotations:
+          summary: "The serving tables were last refreshed {{ humanizeDuration $values.B.Value }} ago."
+          description: >-
+            serving_export runs after gold_build in the daily DAG (06:00 Vietnam). More than 26 hours
+            means the daily DAG did not finish; the web app shows stale data.
+        data:
+          - refId: A
+            datasourceUid: sesame-pg
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              editorMode: code
+              format: time_series
+              rawQuery: true
+              rawSql: >-
+                SELECT now() AS time, extract(epoch FROM now() - max(updated_at)) AS value
+                FROM serving.season_daily HAVING count(*) > 0
+          - refId: B
+            datasourceUid: __expr__
+            model: {refId: B, type: reduce, expression: A, reducer: last}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{evaluator: {type: gt, params: [93600]}}]
