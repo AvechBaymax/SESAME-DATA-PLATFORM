@@ -23,12 +23,33 @@ export function loadConfig() {
   return configPromise;
 }
 
+// Supabase's own message (PostgREST JSON {message, hint} or the gateway's {message}), plus the usual fix.
 function explain(status, text) {
-  if (status === 401 || status === 403) return "Supabase từ chối quyền đọc: kiểm tra GRANT SELECT cho role anon.";
-  if (status === 404 || /schema must be one of/i.test(text)) {
-    return "Không thấy schema serving: thêm 'serving' vào Exposed schemas (Settings → Data API) và kiểm tra đã dump dữ liệu.";
+  let detail = text;
+  try {
+    const body = JSON.parse(text);
+    detail = [body.message || body.msg || body.error, body.hint].filter(Boolean).join(" · ") || text;
+  } catch { /* not JSON: keep the raw text */ }
+  detail = detail.slice(0, 240);
+  let fix = "";
+  if (/invalid api key|no api key|legacy api keys are disabled|jws|jwt/i.test(detail)) {
+    fix = "Key sai hoặc không hợp lệ: kiểm tra SUPABASE_ANON_KEY đúng project và chưa bị tắt.";
+  } else if (/permission denied for schema/i.test(detail)) {
+    fix = "Thiếu quyền dùng schema: grant usage on schema serving to anon, authenticated;";
+  } else if (/permission denied/i.test(detail)) {
+    fix = "Thiếu quyền đọc bảng: grant select on all tables in schema serving to anon, authenticated;";
+  } else if (/schema must be one of|invalid schema/i.test(detail)) {
+    fix = "Chưa expose schema: thêm 'serving' vào Exposed schemas (Settings → Data API).";
+  } else if (/does not exist|could not find/i.test(detail)) {
+    fix = "Bảng chưa có trên Supabase: dump lại schema serving.";
   }
-  return `Supabase trả lỗi ${status}: ${text.slice(0, 200)}`;
+  return `HTTP ${status} — ${detail}${fix ? ` → ${fix}` : ""}`;
+}
+
+// Legacy anon keys are JWTs and go in both headers. The newer publishable keys (sb_publishable_...)
+// are not JWTs: Supabase reads them from the apikey header only.
+function authHeaders(key) {
+  return key.startsWith("eyJ") ? { apikey: key, Authorization: `Bearer ${key}` } : { apikey: key };
 }
 
 // GET /rest/v1/<table>?<params>, every page. `params` is a PostgREST query, e.g.
@@ -41,8 +62,7 @@ export async function select(table, params = {}, { limit = Infinity } = {}) {
     const to = Math.min(from + PAGE_SIZE, limit) - 1;
     const res = await fetch(`${url}/rest/v1/${table}${query ? `?${query}` : ""}`, {
       headers: {
-        apikey: key,
-        Authorization: `Bearer ${key}`,
+        ...authHeaders(key),
         "Accept-Profile": SCHEMA,
         Range: `${from}-${to}`,
         "Range-Unit": "items",
