@@ -415,3 +415,9 @@ JSON key whose account has access to the registered Earth Engine project.
 Keep the key private and never commit it. Redeploy after setting the
 environment variables. The credential stays in the Python API and is never
 sent to the browser. The API caches successful responses for 30 minutes.
+
+**Data dashboard (`/dashboard`):** a separate page that reads the `serving`
+schema copied to Supabase (farm status, water balance, sensors, alerts). Set
+`SUPABASE_URL` and `SUPABASE_ANON_KEY` (the anon key, never `service_role`) in
+Vercel; `api/config.py` passes them to the page. Setup, data flow and the alert
+rules are in [docs/dashboard.md](docs/dashboard.md).

@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0a2c8f" />
+    <meta name="description" content="OpenSesame — dữ liệu vận hành từ data platform (Supabase, schema serving): trạng thái thửa, cân bằng nước, cảm biến và cảnh báo." />
+    <title>Dữ liệu vận hành — OpenSesame</title>
+    <link rel="icon" type="image/png" href="/assets/logo-bk.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
+    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/dashboard/dashboard.css" />
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" defer></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" defer></script>
+    <script type="module" src="/dashboard/main.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#app">Bỏ qua tới nội dung chính</a>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="OpenSesame — Tổng quan">
+        <img class="brand-logo" src="/assets/logo-bk.png" alt="Trường Đại học Bách Khoa – ĐHQG TP.HCM" width="44" height="44" />
+        <span class="brand-text">
+          <span class="brand-name">Open<span>Sesame</span></span>
+          <span class="brand-sub">ĐH Bách Khoa · ĐHQG-HCM</span>
+        </span>
+      </a>
+      <nav class="tabs" aria-label="Điều hướng chính">
+        <a class="tab" href="/">Vùng trồng</a>
+        <a class="tab" href="/product">Sản phẩm</a>
+        <a class="tab active" href="/dashboard" aria-current="page">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+          Dữ liệu
+        </a>
+      </nav>
+      <span class="topbar-spacer"></span>
+    </header>
+
+    <main id="app" class="page d-page" tabindex="-1">
+      <div class="d-head">
+        <div>
+          <h1 class="page-title">Dữ liệu vận hành</h1>
+          <p class="page-subtitle" id="d-source">Nguồn: Supabase · schema <code>serving</code> (Gold + cảm biến từ data platform)</p>
+        </div>
+        <div class="d-controls">
+          <label class="d-select"><span class="kicker">Nông trại</span>
+            <select id="d-farm" aria-label="Lọc theo nông trại"><option value="">Tất cả</option></select>
+          </label>
+          <button class="d-btn-ghost" id="d-notify" type="button" aria-pressed="false">Bật thông báo</button>
+          <button class="btn" id="d-refresh" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>
+            Làm mới
+          </button>
+        </div>
+      </div>
+      <p class="d-updated" id="d-updated" aria-live="polite">Đang tải dữ liệu…</p>
+      <div id="d-errors" role="alert"></div>
+
+      <section class="card d-alerts" aria-labelledby="d-alerts-title">
+        <div class="card-head">
+          <div>
+            <h2 class="section-title" id="d-alerts-title">Trung tâm cảnh báo</h2>
+            <p class="d-note">Gộp cảnh báo Gold (Spark, chạy hằng ngày) và cảnh báo trực tiếp kiểm tra trên trình duyệt mỗi lần làm mới.</p>
+          </div>
+          <div class="d-sev-counts" id="d-sev-counts"></div>
+        </div>
+        <div class="segmented d-alert-tabs" role="tablist" aria-label="Loại cảnh báo">
+          <button type="button" role="tab" class="active" data-alert-tab="active" aria-selected="true">Đang mở</button>
+          <button type="button" role="tab" data-alert-tab="history" aria-selected="false">Lịch sử mùa vụ</button>
+          <button type="button" role="tab" data-alert-tab="rules" aria-selected="false">Quy tắc</button>
+        </div>
+        <div id="d-alert-list" class="d-alert-list" role="tabpanel"></div>
+      </section>
+
+      <section class="kpis d-kpis" id="d-kpis" aria-label="Chỉ số tổng quan"></section>
+
+      <section class="grid-main d-grid-map">
+        <div class="card d-pad">
+          <div class="card-head"><h2 class="section-title">Bản đồ thửa</h2><div class="d-legend" id="d-map-legend"></div></div>
+          <div class="map d-map" id="d-map" role="region" aria-label="Bản đồ các thửa theo trạng thái"></div>
+        </div>
+        <div class="card d-pad">
+          <div class="card-head"><h2 class="section-title">Trạng thái thửa</h2><span class="kicker" id="d-asof"></span></div>
+          <ul class="d-farm-list" id="d-farm-list"></ul>
+        </div>
+      </section>
+
+      <section class="card d-pad d-detail" id="d-detail" aria-labelledby="d-detail-title">
+        <div class="card-head">
+          <div><span class="kicker">Thửa đang xem</span><h2 class="section-title" id="d-detail-title">—</h2></div>
+          <span id="d-detail-status"></span>
+        </div>
+        <div class="d-season" id="d-season"></div>
+        <div class="d-charts">
+          <figure class="d-chart">
+            <figcaption><strong>Độ thiếu hụt nước vùng rễ</strong><span>% TAW theo ngày; vượt đường RAW là cây bắt đầu thiếu nước (Ks &lt; 1)</span></figcaption>
+            <div class="d-canvas"><canvas id="c-depletion" role="img" aria-label="Biểu đồ độ thiếu hụt nước vùng rễ"></canvas></div>
+          </figure>
+          <figure class="d-chart">
+            <figcaption><strong>Nước vào ruộng</strong><span>Mưa và tưới, mm/ngày</span></figcaption>
+            <div class="d-canvas"><canvas id="c-water" role="img" aria-label="Biểu đồ mưa và tưới theo ngày"></canvas></div>
+          </figure>
+          <figure class="d-chart">
+            <figcaption><strong>Độ ẩm đất từ cảm biến</strong><span>VWC %, 7 ngày gần nhất có dữ liệu</span></figcaption>
+            <div class="d-canvas"><canvas id="c-vwc" role="img" aria-label="Biểu đồ độ ẩm đất theo thiết bị"></canvas></div>
+          </figure>
+          <div class="d-chart">
+            <div class="d-figcap"><strong>Thiết bị</strong><span>Bản ghi mới nhất của từng nút cảm biến</span></div>
+            <div class="table-scroll"><table class="farm-table d-table" id="d-devices"></table></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="d-grid-lower">
+        <div class="card table-card">
+          <div class="card-head d-pad-x"><h2 class="section-title">Tổng kết mùa vụ</h2><span class="kicker">season_summary</span></div>
+          <div class="table-scroll"><table class="farm-table d-table" id="d-summary"></table></div>
+        </div>
+        <figure class="card d-pad d-chart">
+          <figcaption><strong>Chất lượng dữ liệu cảm biến</strong><span>Bản ghi bị loại theo quy tắc DQ, cộng dồn</span></figcaption>
+          <div class="d-canvas"><canvas id="c-quality" role="img" aria-label="Biểu đồ số bản ghi bị loại theo quy tắc"></canvas></div>
+        </figure>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <span class="footer-brand"><img src="/assets/logo-bk.png" alt="" width="34" height="34" /><span><strong>OpenSesame</strong> · Đồ án chuyên ngành, Khoa Khoa học và Kỹ thuật Máy tính</span></span>
+      <span>Trường Đại học Bách Khoa – ĐHQG TP.HCM · HK261, 2026–2027</span>
+    </footer>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>
