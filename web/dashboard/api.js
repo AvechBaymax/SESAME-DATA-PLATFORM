@@ -83,7 +83,7 @@ export async function loadAll() {
     farms: select("farm_status", { order: "farm_id.asc" }),
     seasons: select("season_info", { order: "farm_id.asc" }),
     daily: select("season_daily", {
-      select: "season_id,farm_id,date,das,stage,depletion_pct_taw,raw_mm,taw_mm,ks,precip_mm,effective_precip_mm,irrigation_mm,et0_mm,etc_mm,eta_mm,vwc_mean_pct,tmax_c,tmin_c",
+      select: "season_id,farm_id,date,das,stage,depletion_mm,depletion_pct_taw,raw_mm,taw_mm,ks,precip_mm,effective_precip_mm,irrigation_mm,et0_mm,etc_mm,eta_mm,vwc_mean_pct,tmax_c,tmin_c,water_stress_flag,waterlog_flag,heat_stress_flag",
       order: "date.asc",
     }),
     readings: select("sensor_recent", {

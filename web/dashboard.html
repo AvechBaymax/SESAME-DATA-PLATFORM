@@ -45,6 +45,16 @@
           <p class="page-subtitle" id="d-source">Nguồn: Supabase · schema <code>serving</code> (Gold + cảm biến từ data platform)</p>
         </div>
         <div class="d-controls">
+          <label class="d-select"><span class="kicker">Mốc thời gian</span>
+            <select id="d-mode" aria-label="Mốc thời gian để tính cảnh báo và trạng thái">
+              <option value="now">Hiện tại</option>
+              <option value="latest">Ngày dữ liệu mới nhất</option>
+              <option value="date">Chọn ngày…</option>
+            </select>
+          </label>
+          <label class="d-select" id="d-date-wrap" hidden><span class="kicker">Ngày</span>
+            <input type="date" id="d-date" aria-label="Ngày xem lại" />
+          </label>
           <label class="d-select"><span class="kicker">Nông trại</span>
             <select id="d-farm" aria-label="Lọc theo nông trại"><option value="">Tất cả</option></select>
           </label>
@@ -57,6 +67,7 @@
       </div>
       <p class="d-updated" id="d-updated" aria-live="polite">Đang tải dữ liệu…</p>
       <div id="d-errors" role="alert"></div>
+      <div id="d-timebanner" aria-live="polite"></div>
 
       <section class="card d-alerts" aria-labelledby="d-alerts-title">
         <div class="card-head">
@@ -72,6 +83,16 @@
           <button type="button" role="tab" data-alert-tab="rules" aria-selected="false">Quy tắc</button>
         </div>
         <div id="d-alert-list" class="d-alert-list" role="tabpanel"></div>
+      </section>
+
+      <section class="card d-pad d-crop" aria-labelledby="d-crop-title">
+        <div class="card-head">
+          <div>
+            <h2 class="section-title" id="d-crop-title">Tình hình cây trồng</h2>
+            <p class="d-note" id="d-crop-note">Từ cân bằng nước hằng ngày (Gold, FAO-56): nước vùng rễ so với ngưỡng thiếu nước, mưa, tưới và việc cần làm.</p>
+          </div>
+        </div>
+        <div class="d-crop-grid" id="d-crop"></div>
       </section>
 
       <section class="kpis d-kpis" id="d-kpis" aria-label="Chỉ số tổng quan"></section>

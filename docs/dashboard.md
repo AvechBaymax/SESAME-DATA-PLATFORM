@@ -1,7 +1,7 @@
 # Dashboard dữ liệu vận hành (`/dashboard`)
 
 Trang `/dashboard` trên Vercel đọc thẳng schema `serving` (bản sao trên Supabase) và hiển thị:
-trung tâm cảnh báo, chỉ số tổng quan, bản đồ và trạng thái từng thửa, cân bằng nước của vụ,
+trung tâm cảnh báo, tình hình cây trồng (việc cần làm cho từng thửa), chỉ số tổng quan, bản đồ và trạng thái từng thửa, cân bằng nước của vụ,
 độ ẩm đất từ cảm biến, tình trạng thiết bị, tổng kết mùa vụ và chất lượng dữ liệu.
 Trang này tách riêng khỏi SPA OpenSesame (`web/index.html`); hai trang chỉ dùng chung `styles.css` và topbar.
 
@@ -15,6 +15,7 @@ Postgres local (serving)  --Airflow: supabase_sync-->  Supabase (schema serving)
 Trình duyệt: /dashboard  --GET /api/config-->  Vercel function api/config.py (đọc env)
              web/dashboard/api.js    tải các bảng, tự phân trang 1000 dòng/lần
              web/dashboard/alerts.js quyết định cảnh báo nào đang mở (logic thuần, có unit test)
+             web/dashboard/crop.js   tình hình cây trồng và lời khuyên tại một ngày (logic thuần, có unit test)
              web/dashboard/charts.js biểu đồ Chart.js
              web/dashboard/main.js   gắn dữ liệu vào giao diện, tự làm mới 5 phút/lần
 ```
@@ -26,7 +27,7 @@ Trang chỉ đọc: dùng **anon key** (công khai theo thiết kế, chỉ SELE
 |---|---|
 | `farm_status` | bản đồ, danh sách thửa, `as_of_date` để xét cảnh báo Gold đang mở, độ mới của dữ liệu |
 | `season_info` | giống, ngày gieo, giai đoạn, thanh tiến độ vụ |
-| `season_daily` | biểu đồ thiếu hụt nước (% TAW so với RAW), mưa + tưới |
+| `season_daily` | tình hình cây trồng, trạng thái thửa ở ngày xem lại, biểu đồ thiếu hụt nước (% TAW so với RAW), mưa + tưới |
 | `sensor_recent` | độ ẩm đất 7 ngày, tình trạng thiết bị, cảnh báo trực tiếp |
 | `alerts` | cảnh báo Gold (Spark) |
 | `season_summary` | bảng tổng kết mùa vụ |
@@ -54,13 +55,64 @@ Task chỉ chạy khi `serving_export` thành công (không đẩy dữ liệu h
 
 Chạy tay (trong container Airflow): `python -m common.sync_supabase` hoặc `python -m common.sync_supabase --tables sensor_recent`.
 
+## Mốc thời gian
+
+Ô **Mốc thời gian** quyết định "hôm nay" là ngày nào khi tính cảnh báo, trạng thái thửa, tình hình cây trồng và thiết bị:
+
+| Chế độ | Ngày của vụ (xét cảnh báo Gold, thẻ cây trồng) | Thời điểm xét thiết bị | Báo dữ liệu cũ (`data_stale`) |
+|---|---|---|---|
+| **Hiện tại** (mặc định) | `farm_status.as_of_date` (ngày cuối có số liệu của vụ) | giờ hiện tại của trình duyệt | có |
+| **Ngày dữ liệu mới nhất** | `farm_status.as_of_date` | bản ghi cảm biến cuối + 1 phút | không |
+| **Chọn ngày…** | ngày được chọn, cho mọi vụ | 23:59:59 (giờ VN) của ngày đó; bỏ qua bản ghi sau đó | không |
+
+Ở chế độ chọn ngày, trạng thái thửa trên bản đồ và danh sách được tính lại từ `season_daily` theo đúng thứ tự
+của `gold_to_serving.py`: có cảnh báo nghiêm trọng đang mở → *Cảnh báo*, rồi ngập úng, rồi thiếu nước, còn lại *Bình thường*.
+Biểu đồ thiếu hụt nước và mưa/tưới có vạch đứt đánh dấu ngày đang xem. Mỗi cảnh báo Gold có nút **Xem ngày này**
+để nhảy tới ngày bắt đầu đợt đó; chọn chế độ ngày lần đầu sẽ mở ngày bắt đầu của cảnh báo nghiêm trọng gần nhất.
+
+Vì sao cần: bộ dữ liệu PoC có các vụ đã kết thúc (ngày cuối 29/01–05/03/2026), nên ở chế độ *Hiện tại*
+các đợt thiếu nước lúc ra hoa, ngập úng... đều đã đóng. Chọn một ngày giữa vụ (ví dụ 10/01/2026) để thấy
+dashboard như lúc vụ đang chạy: nông trại 01 thiếu nước lúc ra hoa, nông trại 02 ngập úng sau mưa lớn,
+nông trại 04 vừa vượt ngưỡng thiếu nước.
+
+## Tình hình cây trồng
+
+Mỗi thửa một thẻ (`web/dashboard/crop.js`), đọc dòng `season_daily` của ngày đang xem. Mọi con số lấy từ
+cân bằng nước FAO-56 của Gold (`src/lakehouse/gold.py`); dashboard chỉ thêm câu chữ khuyến nghị và ước lượng số ngày.
+
+- **Thanh nước vùng rễ**: `depletion_pct_taw` (% TAW đã cạn) với vạch ngưỡng thiếu nước RAW/TAW (thường 60 %).
+- **Số liệu**: mưa và tưới cộng 7 ngày gần nhất, nước cây dùng trong ngày (`etc_mm`), hệ số Ks.
+- **Việc sắp tới**: các `operation_due` (bón thúc, làm cỏ, thu hoạch...) rơi vào 7 ngày tới.
+
+Khuyến nghị, sắp nghiêm trọng → cảnh báo → ổn → lưu ý:
+
+| Điều kiện (dòng `season_daily`) | Mức | Nội dung |
+|---|---|---|
+| `waterlog_flag` | nghiêm trọng | Ngập úng: khơi rãnh, ngừng tưới |
+| `ks < 1` khi ra hoa (`mid_season`) | nghiêm trọng | Thiếu nước lúc ra hoa: tưới ngay khoảng `depletion_mm` mm |
+| `ks < 1` giai đoạn khác | cảnh báo | Cây đang thiếu nước: tưới khoảng `depletion_mm` mm |
+| `depletion_mm ≥ raw_mm` nhưng `ks = 1` (không phải giai đoạn chín) | cảnh báo | Vừa vượt ngưỡng trong ngày, sẽ thiếu nước từ ngày mai |
+| chạm RAW trong ≤ 3 ngày với `etc_mm` hôm nay, không mưa, không tưới | cảnh báo khi ra hoa, lưu ý giai đoạn khác | Lên lịch tưới |
+| mưa ≥ 30 mm khi ra hoa | cảnh báo | Kiểm tra rãnh, nguy cơ rụng hoa (giống `heavy_rain_flowering`) |
+| `heat_stress_flag` hoặc nhiệt độ tối đa ≥ 35 °C | cảnh báo | Tưới sáng sớm hoặc chiều mát (giống `heat_stress`) |
+| giai đoạn chín (`late_season`) | lưu ý | Đất khô dần là bình thường, giảm/ngừng tưới; không bao giờ khuyên tưới |
+| không có mục cảnh báo nào | ổn | Đủ nước (dưới RAW), hoặc không cần tưới vì cây đang chín |
+
+Ks của Gold tính theo độ thiếu hụt **đầu ngày**, còn `depletion_pct_taw` là **cuối ngày**; dòng "vừa vượt ngưỡng"
+xử lý ngày chuyển tiếp đó để thẻ không vừa hiện 63 % TAW vừa nói "đủ nước". Trước ngày gieo và sau ngày cuối vụ
+thẻ chỉ ghi chú; ở chế độ *Hiện tại* thẻ của vụ đã kết thúc có dòng nhắc chọn ngày để xem lại giữa vụ.
+Ngưỡng nằm trong `CROP_THRESHOLDS` ở `web/dashboard/crop.js`.
+
 ## Logic cảnh báo
 
-Hai nguồn, gộp vào một danh sách, sắp nghiêm trọng trước rồi mới nhất trước.
+Hai nguồn, gộp vào một danh sách, sắp nghiêm trọng trước rồi mới nhất trước. Tab *Đang mở* chia hai nhóm:
+**Cây trồng** (cảnh báo Gold về thiếu nước, ngập úng, mưa lớn, nắng nóng, việc canh tác trễ hạn, và `waterlog_now`) và **Thiết bị & dữ liệu**
+(mất tín hiệu, pin, sóng, độ phủ, dữ liệu cũ; kể cả `battery_low`, `low_sensor_coverage` của Gold).
 
 **1. Cảnh báo Gold** (`serving.alerts`, Spark tính hằng ngày trong `silver_to_gold.py` theo
 `src/lakehouse/alerts.py`). Dashboard không tính lại, chỉ xét một cảnh báo **đang mở** khi
-`ongoing = true` hoặc đợt cảnh báo chứa ngày hiện tại của vụ (`start_date ≤ farm_status.as_of_date ≤ end_date`),
+đợt cảnh báo đã bắt đầu và chưa kết thúc tại ngày của vụ theo mốc thời gian
+(`start_date ≤ ngày ≤ end_date`, hoặc `ongoing = true` và `start_date ≤ ngày`),
 giống cách `gold_to_serving.py` đếm `farm_status.open_alerts`. `operation_due` là lời nhắc,
 không tính là cảnh báo mở. Các cảnh báo còn lại nằm ở tab *Lịch sử mùa vụ*.
 
@@ -79,9 +131,9 @@ chết hay pipeline dừng trong vài phút.
 
 - Thiết bị đã mất tín hiệu chỉ báo `device_offline`; pin, sóng, độ phủ của nó là số liệu cũ nên không báo thêm.
 - Cùng một quy tắc, cùng nông trại, cùng mức thì gộp làm một cảnh báo (liệt kê các thiết bị, báo giá trị tệ nhất).
-- Thời điểm so sánh là **giờ hiện tại** của trình duyệt. Nếu dữ liệu đã cũ (ví dụ bản dump dừng ở 10/03/2026),
-  dashboard sẽ báo mất tín hiệu và dữ liệu cũ: đó là đúng sự thật, không phải lỗi giao diện.
-- Khi làm mới mà xuất hiện cảnh báo mới (mức cảnh báo trở lên), trang hiện thông báo nhỏ; bấm
+- Ở chế độ *Hiện tại*, thời điểm so sánh là **giờ hiện tại** của trình duyệt. Nếu dữ liệu đã cũ (ví dụ bản dump dừng ở 10/03/2026),
+  dashboard sẽ báo mất tín hiệu và dữ liệu cũ: đó là đúng sự thật, không phải lỗi giao diện. Hai chế độ còn lại xem mục *Mốc thời gian*.
+- Khi làm mới ở chế độ *Hiện tại* mà xuất hiện cảnh báo mới (mức cảnh báo trở lên), trang hiện thông báo nhỏ; bấm
   **Bật thông báo** để nhận thêm thông báo của trình duyệt.
 
 Ngưỡng nằm trong `LIVE_THRESHOLDS` ở `web/dashboard/alerts.js`; tab *Quy tắc* trên trang liệt kê lại toàn bộ.

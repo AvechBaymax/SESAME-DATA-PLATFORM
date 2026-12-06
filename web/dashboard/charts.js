@@ -33,7 +33,37 @@ const crosshair = {
   },
 };
 
-function baseOptions({ yTitle, xTicks, tooltipTitle, tooltipLabel, legend = true, mode = "index" }) {
+// Dashed vertical line at the day being viewed (options.plugins.dayMarker.date, an ISO date label).
+const dayMarker = {
+  id: "dayMarker",
+  afterDatasetsDraw(chart) {
+    const day = chart.options.plugins?.dayMarker?.date;
+    const labels = chart.data.labels || [];
+    const index = day ? labels.indexOf(day) : -1;
+    if (index < 0) return;
+    const x = chart.scales.x.getPixelForValue(index);
+    const { top, bottom } = chart.chartArea;
+    const ctx = chart.ctx;
+    ctx.save();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(x, top);
+    ctx.lineTo(x, bottom);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = INK;
+    ctx.font = "600 11px Inter, sans-serif";
+    const text = `${day.slice(8, 10)}/${day.slice(5, 7)}`;
+    const w = ctx.measureText(text).width;
+    ctx.textBaseline = "top";
+    ctx.fillText(text, Math.min(x + 4, chart.chartArea.right - w), top + 2);
+    ctx.restore();
+  },
+};
+
+function baseOptions({ yTitle, xTicks, tooltipTitle, tooltipLabel, legend = true, mode = "index", markerDate = null }) {
   return {
     responsive: true,
     maintainAspectRatio: false,
@@ -60,6 +90,7 @@ function baseOptions({ yTitle, xTicks, tooltipTitle, tooltipLabel, legend = true
         bodyFont: { family: "Inter" },
         callbacks: { title: tooltipTitle, label: tooltipLabel },
       },
+      dayMarker: { date: markerDate },
     },
     scales: {
       x: {
@@ -82,7 +113,7 @@ function draw(id, config) {
   const canvas = document.getElementById(id);
   if (!canvas || !window.Chart) return null;
   charts.get(id)?.destroy();
-  const chart = new window.Chart(canvas, { ...config, plugins: [crosshair] });
+  const chart = new window.Chart(canvas, { ...config, plugins: [crosshair, dayMarker] });
   charts.set(id, chart);
   return chart;
 }
@@ -123,7 +154,7 @@ function line(data, color, { dash, fill } = {}) {
 }
 
 // Root-zone depletion vs the readily available water (RAW): above the line the crop is stressed.
-export function depletionChart(rows) {
+export function depletionChart(rows, markerDate = null) {
   if (!rows.length) return empty("c-depletion", "Chưa có dữ liệu season_daily cho thửa này.");
   empty("c-depletion", null);
   const raw = rows.map((r) => (r.raw_mm != null && r.taw_mm ? (100 * r.raw_mm) / r.taw_mm : null));
@@ -144,12 +175,13 @@ export function depletionChart(rows) {
         return `${dayLabel(r.date)}/${r.date.slice(0, 4)} · DAS ${r.das ?? "—"}`;
       },
       tooltipLabel: (item) => ` ${fmt(item.parsed.y, 0)} % — ${item.dataset.label.replace(" (% TAW)", "")}`,
+      markerDate,
     }),
   });
 }
 
 // Daily water input: rain and irrigation stacked, one mm axis.
-export function waterChart(rows) {
+export function waterChart(rows, markerDate = null) {
   if (!rows.length) return empty("c-water", "Chưa có dữ liệu season_daily cho thửa này.");
   empty("c-water", null);
   const bar = (label, data, color) => ({
@@ -162,6 +194,7 @@ export function waterChart(rows) {
     xTicks: { callback(v) { return dayLabel(this.getLabelForValue(v)); } },
     tooltipTitle: (items) => dayLabel(rows[items[0].dataIndex].date),
     tooltipLabel: (item) => ` ${fmt(item.parsed.y)} mm — ${item.dataset.label}`,
+    markerDate,
   });
   options.scales.x.stacked = true;
   options.scales.y.stacked = true;
