@@ -10,6 +10,7 @@ Roles (docs: Web ↔ Data interface spec):
 """
 import os
 from dataclasses import dataclass
+from datetime import timedelta
 
 SCHEMA = "serving"
 APP_SCHEMA = "app"
@@ -72,7 +73,8 @@ TABLES = {t.name: t for t in (
        ("leaf_wet_hours", DBL), ("sensor_coverage_pct", DBL), ("water_stress_flag", BOOL),
        ("heat_stress_flag", BOOL), ("waterlog_flag", BOOL)),
     _t("sensor_recent", ("device_id", "ts"),
-       "sensor stream, every micro-batch (about each minute); keeps the last 7 days of data",
+       "sensor stream, every micro-batch (about each minute), and re-synced from Silver by serving_export; "
+       "keeps the last 7 days of data",
        "15-minute readings of the last 7 days of data",
        ("device_id", TEXT), ("plot_id", TEXT), ("farm_id", TEXT), ("ts", TS), ("sample_interval_s", INT),
        ("vwc_pct", DBL), ("soil_temp_c", DBL), ("water_potential_kpa", DBL), ("soil_oxygen_pct", DBL),
@@ -106,7 +108,10 @@ TABLES = {t.name: t for t in (
 
 # Batch tables (everything but the stream's sensor_recent)
 BATCH_TABLES = [t for t in TABLES.values() if t.name != "sensor_recent"]
-SENSOR_STAGE = f"{SCHEMA}._sensor_stage"   # the stream lands each batch here first
+# Each writer of sensor_recent lands its rows in its own stage table first, so the
+# stream and the daily re-sync (jobs/gold_to_serving.py) can run at the same time
+SENSOR_STAGE = f"{SCHEMA}._sensor_stage"             # the sensor stream, every micro-batch
+SENSOR_SYNC_STAGE = f"{SCHEMA}._sensor_stage_sync"   # gold_to_serving: Silver -> sensor_recent
 RECENT_DAYS = 7
 
 DEVICE_HEALTH_VIEW = f"""
@@ -138,22 +143,41 @@ def ddl_statements():
     for table in TABLES.values():
         out.append(table_ddl(table))
         out += [f"ALTER TABLE {table.qualified} ADD COLUMN IF NOT EXISTS {c} {t}" for c, t in table.columns]
-    recent = TABLES["sensor_recent"]
-    stage_cols = ", ".join(f"{c} {t}" for c, t in recent.columns)
-    out.append(f"CREATE UNLOGGED TABLE IF NOT EXISTS {SENSOR_STAGE} ({stage_cols})")
+    out += [stage_ddl(stage) for stage in (SENSOR_STAGE, SENSOR_SYNC_STAGE)]
     out.append(DEVICE_HEALTH_VIEW.strip())
     return out
 
 
-def recent_upsert_sql():
-    """Move the stage into sensor_recent (replays are ignored), then keep the last RECENT_DAYS of data."""
+def stage_ddl(stage):
+    cols = ", ".join(f"{c} {t}" for c, t in TABLES["sensor_recent"].columns)
+    return f"CREATE UNLOGGED TABLE IF NOT EXISTS {stage} ({cols})"
+
+
+def recent_upsert_sql(stage=SENSOR_STAGE):
+    """Move a stage into sensor_recent (rows already there are ignored), then keep the last RECENT_DAYS."""
     cols = ", ".join(TABLES["sensor_recent"].column_names)
     return [
-        f"INSERT INTO {SCHEMA}.sensor_recent ({cols}) SELECT {cols} FROM {SENSOR_STAGE} "
+        f"INSERT INTO {SCHEMA}.sensor_recent ({cols}) SELECT {cols} FROM {stage} "
         f"ON CONFLICT (device_id, ts) DO NOTHING",
         f"DELETE FROM {SCHEMA}.sensor_recent WHERE ts < "
         f"(SELECT max(ts) FROM {SCHEMA}.sensor_recent) - interval '{RECENT_DAYS} days'",
     ]
+
+
+def recent_cutoff(last_ts):
+    """Oldest timestamp sensor_recent keeps when its newest reading is last_ts (same rule as the prune)."""
+    return last_ts - timedelta(days=RECENT_DAYS)
+
+
+def recent_gaps(silver_counts, serving_counts):
+    """Devices whose readings are in Silver but missing from sensor_recent, over the same time window.
+
+    Both arguments map device_id -> number of readings in the window. Returns
+    {device_id: missing} for every device with fewer rows in serving; more rows
+    in serving is fine (the stream may have added readings since Silver was read).
+    """
+    gaps = {d: n - serving_counts.get(d, 0) for d, n in silver_counts.items()}
+    return {d: missing for d, missing in sorted(gaps.items()) if missing > 0}
 
 
 def jdbc_settings():

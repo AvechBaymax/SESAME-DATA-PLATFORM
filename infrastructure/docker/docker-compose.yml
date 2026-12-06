@@ -135,7 +135,8 @@ services:
     container_name: spark-master
     command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
     environment:
-      <<: *spark-env
+      # serving: for jobs spark-submitted from here (evaluate_pipeline.py serving)
+      <<: [*spark-env, *serving-env]
       SPARK_MASTER_HOST: spark-master
       SPARK_MASTER_PORT: "7077"
       SPARK_MASTER_WEBUI_PORT: "8080"

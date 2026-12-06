@@ -18,7 +18,7 @@ stream's micro-batch interval).
 | B5 | Batch jobs | duration of each Airflow task / DAG run | Airflow metadata DB | — (report) |
 | B6 | Gold correctness | FAO-56 reference examples; water-balance invariants | `pytest`, `evaluate_pipeline.py gold` | tests pass, 0 violations |
 | B7 | Alerts | incidents detected, detection delay, alerts on the control farm | `evaluate_pipeline.py alerts` | 3/3 detected, 0 on control |
-| B8 | Serving | query time p50 / p95, export idempotency, web_app read-only | `benchmarks.serving_bench` | identical re-export, read-only |
+| B8 | Serving | query time p50 / p95, export idempotency, web_app read-only; sensor_recent vs Silver | `benchmarks.serving_bench`, `evaluate_pipeline.py serving` | identical re-export, read-only, 0 missing |
 | B9 | Resources | CPU and memory per container | `docker stats` | — (report) |
 
 Code: `src/jobs/evaluate_pipeline.py` (Spark, reads the lakehouse),
@@ -127,6 +127,15 @@ ends + 7 days; the delay is counted from the incident's first day.
 Use `--weather nasa` for the producer so the sensors and Gold see the same weather.
 
 ## B8: serving database
+
+`sensor_recent` must hold every Silver reading of its 7-day window (the stream
+writes it, `serving_export` re-syncs it from Silver):
+
+```bash
+$EVAL serving 2>/dev/null | tee results/serving_recent.txt   # missing readings per device: none
+```
+
+Query time, idempotency and the read-only login:
 
 ```bash
 docker exec airflow-scheduler python -m benchmarks.serving_bench --host postgres --port 5432 \
