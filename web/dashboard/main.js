@@ -1,12 +1,14 @@
 // Data dashboard: reads the serving schema on Supabase and draws it.
 //   api.js     fetches the tables (REST, anon key from /api/config)
 //   alerts.js  decides which alerts are open (pure logic, unit-tested)
+//   crop.js    state of each plot on a day and advice for the grower (pure logic, unit-tested)
 //   charts.js  Chart.js wrappers
 // This file only wires state to the DOM.
 import { loadAll, loadConfig } from "./api.js";
 import {
-  buildAlerts, formatDuration, LIVE_THRESHOLDS, newAlerts, RULES, ruleLabel, SEVERITY_LABEL, SOURCE_LABEL,
+  buildAlerts, CATEGORY_LABEL, formatDuration, LIVE_THRESHOLDS, newAlerts, RULES, ruleLabel, SEVERITY_LABEL, SOURCE_LABEL,
 } from "./alerts.js";
+import { bySeason, cropSituation, farmStateAt } from "./crop.js";
 import { depletionChart, qualityChart, vwcChart, waterChart } from "./charts.js";
 
 const REFRESH_MS = 5 * 60 * 1000;
@@ -35,11 +37,17 @@ const ICON = {
   info: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 11v6M12 7.5V8"/></svg>',
   ok: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.5 3 3 6-6.5"/></svg>',
 };
+const LEVEL_LABEL = { critical: "Nghiêm trọng", warning: "Cảnh báo", info: "Lưu ý", ok: "Ổn" };
 
 const state = {
   data: null,
   errors: {},
   alerts: null,
+  farms: [],         // farm_status rows as of the reference day (crop.js farmStateAt)
+  days: new Map(),   // season_id -> season_daily rows
+  ref: null,         // reference: {asOfBySeason, now, freshness}
+  mode: "now",       // now | latest | date
+  day: null,         // ISO date when mode = date
   farm: "",          // filter ("" = all)
   selected: null,    // farm_id shown in the detail panel
   alertTab: "active",
@@ -121,7 +129,8 @@ function alertItem(a) {
     <div class="d-alert-body">
       <div class="d-alert-top"><strong>${esc(ruleLabel(a.rule))}</strong><span class="d-src">${esc(SOURCE_LABEL[a.source] || a.source)}</span>${measure}</div>
       <p>${esc(a.message)}</p>
-      <span class="d-meta">${where} · ${period}</span>
+      <span class="d-meta">${where} · ${period}${a.source === "gold" && a.start_date
+        ? ` · <button type="button" class="d-link" data-day="${esc(a.start_date)}">Xem ngày này</button>` : ""}</span>
     </div>
   </li>`;
 }
@@ -164,9 +173,15 @@ function renderAlerts() {
     list.innerHTML = renderRules();
   } else {
     const items = state.alertTab === "active" ? shownActive : shownHistory;
-    list.innerHTML = items.length
-      ? `<ul>${items.map(alertItem).join("")}</ul>`
-      : `<p class="d-ok">${ICON.ok}${state.alertTab === "active" ? "Không có cảnh báo nào đang mở." : "Chưa có cảnh báo nào trong mùa vụ."}</p>`;
+    list.innerHTML = ["crop", "device"].map((cat) => {
+      const group = items.filter((a) => a.category === cat);
+      const none = cat === "crop" && state.alertTab === "active"
+        ? `Không có cảnh báo cây trồng nào đang mở ${state.mode === "date" ? `ngày ${date(state.day)}` : "ở ngày số liệu cuối của vụ"}.
+           Các đợt trước nằm ở tab Lịch sử mùa vụ; bấm “Xem ngày này” để xem lại.`
+        : "Không có.";
+      return `<h3 class="d-group">${esc(CATEGORY_LABEL[cat])} <span>${group.length}</span></h3>
+        ${group.length ? `<ul>${group.map(alertItem).join("")}</ul>` : `<p class="d-ok">${ICON.ok}${none}</p>`}`;
+    }).join("");
   }
 }
 
@@ -187,7 +202,7 @@ function announce(active) {
 // ---- overview ---------------------------------------------------------------------------------
 
 function renderKpis() {
-  const { farms } = state.data;
+  const { farms } = state;
   const devices = state.alerts.devices;
   const online = devices.filter((d) => d.minutes_since_last <= LIVE_THRESHOLDS.offlineWarnMinutes).length;
   const normal = farms.filter((f) => f.status_color === "normal").length;
@@ -207,14 +222,14 @@ function renderKpis() {
 }
 
 function sortedFarms() {
-  return [...state.data.farms].sort((a, b) =>
+  return [...state.farms].sort((a, b) =>
     STATUS_ORDER.indexOf(statusOf(a)) - STATUS_ORDER.indexOf(statusOf(b)) || a.farm_id.localeCompare(b.farm_id));
 }
 
 function renderFarmList() {
   const farms = sortedFarms();
   const asOf = farms.map((f) => f.as_of_date).filter(Boolean).sort().pop();
-  $("#d-asof").textContent = asOf ? `Số liệu ngày ${date(asOf)}` : "";
+  $("#d-asof").textContent = state.mode === "date" ? `Ngày ${date(state.day)}` : asOf ? `Số liệu ngày ${date(asOf)}` : "";
   $("#d-farm-list").innerHTML = farms.map((f) => {
     const dep = f.depletion_pct_taw;
     return `<li><button type="button" class="d-farm ${f.farm_id === state.selected ? "selected" : ""}" data-farm="${esc(f.farm_id)}" aria-pressed="${f.farm_id === state.selected}">
@@ -234,7 +249,7 @@ function renderFarmList() {
 
 function renderMap() {
   const box = $("#d-map");
-  const farms = state.data.farms.filter((f) => f.latitude != null && f.longitude != null);
+  const farms = state.farms.filter((f) => f.latitude != null && f.longitude != null);
   $("#d-map-legend").innerHTML = STATUS_ORDER.filter((k) => k !== "waterlogged")
     .map((k) => `<span><i style="background:${STATUS[k].color}"></i>${esc(k === "alert" ? "Nghiêm trọng / ngập" : STATUS[k].label)}</span>`).join("");
   if (!window.L) { box.innerHTML = '<p class="d-empty">Không tải được thư viện bản đồ.</p>'; return; }
@@ -304,8 +319,8 @@ function renderDevices(devices) {
 }
 
 function renderDetail() {
-  const { farms, seasons, daily, readings } = state.data;
-  const farm = farms.find((f) => f.farm_id === state.selected);
+  const { seasons, readings } = state.data;
+  const farm = state.farms.find((f) => f.farm_id === state.selected);
   if (!farm) {
     $("#d-detail-title").textContent = "Chưa có thửa nào";
     return;
@@ -313,10 +328,12 @@ function renderDetail() {
   $("#d-detail-title").textContent = `${farmName(farm.farm_id)} · ${farm.plot_id}`;
   $("#d-detail-status").innerHTML = pill(statusOf(farm));
   renderSeason(farm, seasons.find((s) => s.season_id === farm.season_id));
-  const days = daily.filter((d) => d.season_id === farm.season_id);
-  depletionChart(days);
-  waterChart(days);
-  const own = readings.filter((r) => r.farm_id === farm.farm_id);
+  const days = state.days.get(farm.season_id) || [];
+  const marker = state.mode === "now" ? null : farm.as_of_date;
+  depletionChart(days, marker);
+  waterChart(days, marker);
+  const until = state.ref.now.getTime();
+  const own = readings.filter((r) => r.farm_id === farm.farm_id && Date.parse(r.ts) <= until);
   const devices = state.alerts.devices.filter((d) => d.farm_id === farm.farm_id);
   vwcChart(own, devices.map((d) => d.device_id));
   renderDevices(devices);
@@ -336,10 +353,114 @@ function renderSummary() {
   $("#d-summary").innerHTML = head + `<tbody>${body || '<tr><td colspan="12" class="d-empty">Chưa có season_summary.</td></tr>'}</tbody>`;
 }
 
+// ---- crop situation ---------------------------------------------------------------------------
+
+function cropCard(farm) {
+  const days = state.days.get(farm.season_id) || [];
+  const c = cropSituation(days, state.ref.asOfBySeason[farm.season_id], state.data.gold);
+  const r = c.row;
+  const dep = r?.depletion_pct_taw;
+  const water = r && c.phase === "during" ? `
+    <div class="d-water">
+      <div class="d-water-top"><span>Nước vùng rễ đã cạn</span><strong>${num(dep)} % TAW</strong></div>
+      <div class="d-water-bar lvl-${c.level}" role="img" aria-label="Thiếu hụt ${num(dep)} % TAW, ngưỡng thiếu nước ${num(c.rawPct)} %">
+        <span style="width:${Math.min(100, dep || 0)}%"></span><i style="left:${c.rawPct}%"></i>
+      </div>
+      <div class="d-water-scale"><span>0 %</span><span style="left:${c.rawPct}%">ngưỡng thiếu nước ${num(c.rawPct)} %</span><span>100 %</span></div>
+    </div>` : "";
+  const facts = r && c.phase === "during" ? `<dl class="d-crop-facts">
+      <div><dt>Mưa 7 ngày</dt><dd>${num(c.rain7)} mm</dd></div>
+      <div><dt>Tưới 7 ngày</dt><dd>${num(c.irrigation7)} mm</dd></div>
+      <div><dt>Cây dùng</dt><dd>${num(r.etc_mm, 1)} mm/ngày</dd></div>
+      <div><dt>Hệ số Ks</dt><dd>${num(r.ks, 2)}</dd></div>
+    </dl>` : "";
+  const items = c.advice.map((a) => `<li class="lvl-${a.level}">${ICON[a.level] || ICON.info}<span><strong>${esc(LEVEL_LABEL[a.level])}:</strong> ${esc(a.text)}</span></li>`).join("");
+  const ops = c.upcoming.length ? `<div class="d-ops"><span class="kicker">Việc sắp tới (7 ngày)</span><ul>${c.upcoming.map((o) =>
+    `<li><strong>${date(o.start_date).slice(0, 5)}</strong> ${esc(String(o.message || "").replace(/^Đến hạn /, ""))}</li>`).join("")}</ul></div>` : "";
+  const stage = r ? `${esc(stageLabel(r.stage))} · ngày ${num(r.das)} sau gieo` : c.phase === "before" ? "Chưa gieo" : "—";
+  // In "now" mode the reference is the season's last day with data; say so when that day is long past.
+  const today = new Date().toISOString().slice(0, 10);
+  const over = state.mode !== "date" && r && days.length && r.date === days.at(-1).date && r.date < today;
+  const overNote = over ? `<p class="d-crop-over">Vụ đã kết thúc: số liệu dưới đây là ngày cuối của vụ (${date(r.date)}). Chọn “Mốc thời gian → Chọn ngày” để xem lại giữa vụ.</p>` : "";
+  return `<article class="d-crop-card lvl-${c.level} ${farm.farm_id === state.selected ? "selected" : ""}" data-farm="${esc(farm.farm_id)}" tabindex="0">
+    <header><strong>${esc(farmName(farm.farm_id))}</strong>${pill(statusOf(farm))}</header>
+    <p class="d-crop-stage">${stage}${r ? ` · ${date(r.date)}` : ""}</p>
+    ${overNote}${water}${facts}
+    <ul class="d-advice">${items}</ul>
+    ${ops}
+  </article>`;
+}
+
+function stageLabel(stage) {
+  return STAGE[stage] || stage || "—";
+}
+
+function renderCrop() {
+  const farms = sortedFarms().filter(inFilter);
+  $("#d-crop").innerHTML = farms.map(cropCard).join("") || '<p class="d-empty">Chưa có dữ liệu season_daily.</p>';
+}
+
+function renderTimeBanner() {
+  const el = $("#d-timebanner");
+  if (state.mode === "now") { el.innerHTML = ""; return; }
+  const text = state.mode === "date"
+    ? `Đang xem lại ngày <strong>${date(state.day)}</strong>: cảnh báo, trạng thái thửa, tình hình cây trồng và thiết bị đều tính tại ngày này.`
+    : "Đang xem tại <strong>thời điểm dữ liệu mới nhất</strong>: thiết bị được đánh giá như lúc bản ghi cuối vừa đến, không báo dữ liệu cũ.";
+  el.innerHTML = `<div class="d-banner"><span>${text}</span><button type="button" class="d-btn-ghost" id="d-back-now">Về hiện tại</button></div>`;
+  $("#d-back-now").addEventListener("click", () => setMode("now"));
+}
+
+// Reference moment of the current mode: the day Gold alerts and the crop are judged at, per season,
+// and the moment device alerts are judged at.
+function reference() {
+  const { farms, readings } = state.data;
+  if (state.mode === "date" && state.day) {
+    return { asOfBySeason: Object.fromEntries(farms.map((f) => [f.season_id, state.day])),
+      now: new Date(`${state.day}T23:59:59+07:00`), freshness: false };
+  }
+  const asOfBySeason = Object.fromEntries(farms.map((f) => [f.season_id, f.as_of_date]));
+  if (state.mode === "latest") {
+    const last = readings.reduce((m, r) => (r.ts > m ? r.ts : m), "");
+    return { asOfBySeason, now: last ? new Date(Date.parse(last) + 60000) : new Date(), freshness: false };
+  }
+  return { asOfBySeason, now: new Date(), freshness: true };
+}
+
+function compute() {
+  const { data } = state;
+  state.ref = reference();
+  state.alerts = buildAlerts({ readings: data.readings, farms: data.farms, gold: data.gold, now: state.ref.now,
+    asOfBySeason: state.ref.asOfBySeason, freshness: state.ref.freshness });
+  state.days = bySeason(data.daily);
+  const open = state.alerts.active.filter((a) => a.source === "gold");
+  state.farms = data.farms.map((f) => (state.days.get(f.season_id)?.length
+    ? farmStateAt(f, state.days.get(f.season_id), state.ref.asOfBySeason[f.season_id], open) : f));
+}
+
+// A day worth showing when the viewer picks "Chọn ngày" without a date: the start of the latest
+// critical crop alert, else the last day with data.
+function defaultDay() {
+  const critical = state.data.gold.filter((a) => a.severity === "critical" && a.start_date).map((a) => a.start_date).sort();
+  const last = state.data.daily.map((d) => d.date).sort().at(-1);
+  return critical.at(-1) || last || new Date().toISOString().slice(0, 10);
+}
+
+function setMode(mode, day = null) {
+  state.mode = mode;
+  if (mode === "date") state.day = day || state.day || defaultDay();
+  $("#d-mode").value = mode;
+  $("#d-date-wrap").hidden = mode !== "date";
+  if (state.day) $("#d-date").value = state.day;
+  if (!state.data) return;
+  compute();
+  renderAll();
+}
+
 // ---- wiring ---------------------------------------------------------------------------------
 
 function selectFarm(farmId) {
   state.selected = farmId;
+  renderCrop();
   renderFarmList();
   renderMap();
   renderDetail();
@@ -354,7 +475,9 @@ function renderErrors() {
 
 function renderAll() {
   renderErrors();
+  renderTimeBanner();
   renderAlerts();
+  renderCrop();
   renderKpis();
   renderFarmList();
   renderMap();
@@ -373,12 +496,14 @@ async function refresh() {
     const { data, errors } = await loadAll();
     state.data = data;
     state.errors = errors;
-    state.alerts = buildAlerts({ readings: data.readings, farms: data.farms, gold: data.gold });
+    const dates = data.daily.map((d) => d.date).sort();
+    if (dates.length) { $("#d-date").min = dates[0]; $("#d-date").max = dates.at(-1); }
+    compute();
     if (!state.selected || !data.farms.some((f) => f.farm_id === state.selected)) {
       state.selected = state.farm || sortedFarms()[0]?.farm_id || null;
     }
     renderAll();
-    announce(state.alerts.active);
+    if (state.mode === "now") announce(state.alerts.active);
     $("#d-updated").textContent = `Cập nhật lúc ${new Date().toLocaleTimeString("vi-VN")} · tự làm mới mỗi ${REFRESH_MS / 60000} phút`;
   } catch (error) {
     $("#d-updated").textContent = "Không tải được dữ liệu.";
@@ -397,6 +522,22 @@ function bind() {
     if (state.farm) state.selected = state.farm;
     if (state.data) { renderAlerts(); renderSummary(); selectFarm(state.selected); }
   });
+  $("#d-mode").addEventListener("change", (e) => setMode(e.target.value));
+  $("#d-date").addEventListener("change", (e) => { if (e.target.value) setMode("date", e.target.value); });
+  $("#d-alert-list").addEventListener("click", (e) => {
+    const button = e.target.closest("[data-day]");
+    if (!button) return;
+    setMode("date", button.dataset.day);
+    state.alertTab = "active";
+    renderAlerts();
+    $("#d-timebanner").scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  const pickCard = (e) => {
+    const card = e.target.closest("[data-farm]");
+    if (card && (e.type === "click" || e.key === "Enter")) selectFarm(card.dataset.farm);
+  };
+  $("#d-crop").addEventListener("click", pickCard);
+  $("#d-crop").addEventListener("keydown", pickCard);
   document.querySelectorAll("[data-alert-tab]").forEach((b) => b.addEventListener("click", () => {
     state.alertTab = b.dataset.alertTab;
     renderAlerts();

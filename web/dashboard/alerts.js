@@ -54,6 +54,14 @@ export const RULES = {
 
 export const SOURCE_LABEL = { live: "Trực tiếp", pipeline: "Pipeline", gold: "Gold (Spark)" };
 
+// Two groups in the alert centre: what happens to the crop, and what happens to the devices and data.
+const DEVICE_RULES = new Set(["device_offline", "battery_low", "weak_signal", "coverage_low", "low_sensor_coverage", "data_stale"]);
+export const CATEGORY_LABEL = { crop: "Cây trồng", device: "Thiết bị & dữ liệu" };
+
+export function ruleCategory(rule) {
+  return DEVICE_RULES.has(rule) ? "device" : "crop";
+}
+
 const MINUTE = 60 * 1000;
 
 export function ruleLabel(rule) {
@@ -220,17 +228,18 @@ export function freshnessAlert(farms, now = new Date(), th = LIVE_THRESHOLDS) {
   };
 }
 
-// A Gold alert is open while its episode reaches the season's current day (farm_status.as_of_date),
-// the same test gold_to_serving.py uses for farm_status.open_alerts. Planned operations are reminders, not open alerts.
+// A Gold alert is open on the season's reference day (farm_status.as_of_date, or the day the viewer
+// picked) when its episode has started and not ended by then (or is still ongoing): the same test
+// gold_to_serving.py uses for farm_status.open_alerts. Planned operations are reminders, not open alerts.
 export function isGoldAlertOpen(alert, asOfBySeason) {
   if (alert.rule === "operation_due") return false;
-  if (alert.ongoing) return true;
   const asOf = asOfBySeason[alert.season_id];
-  return Boolean(asOf && alert.start_date <= asOf && alert.end_date >= asOf);
+  return Boolean(asOf && alert.start_date <= asOf && (alert.ongoing || alert.end_date >= asOf));
 }
 
-export function goldAlerts(rows, farms) {
-  const asOfBySeason = Object.fromEntries(farms.map((f) => [f.season_id, f.as_of_date]));
+// asOfBySeason: {season_id: day}; defaults to each farm's farm_status.as_of_date.
+export function goldAlerts(rows, farms, asOfBySeason = null) {
+  asOfBySeason ??= Object.fromEntries(farms.map((f) => [f.season_id, f.as_of_date]));
   return rows.map((a) => ({
     ...a,
     id: `gold:${a.alert_id}`,
@@ -253,14 +262,19 @@ export function countBySeverity(alerts) {
 }
 
 // Everything the alert panel needs, in one call.
-export function buildAlerts({ readings, farms, gold, now = new Date(), thresholds = LIVE_THRESHOLDS }) {
-  const devices = deviceHealth(readings, now);
+//   now           the moment device alerts are judged at; only readings up to it count
+//   asOfBySeason  the day Gold alerts are judged at (default: farm_status.as_of_date)
+//   freshness     check the age of the serving data (only meaningful when now is the real time)
+export function buildAlerts({ readings, farms, gold, now = new Date(), asOfBySeason = null, freshness = true,
+  thresholds = LIVE_THRESHOLDS }) {
+  const until = now.getTime();
+  const devices = deviceHealth(readings.filter((r) => Date.parse(r.ts) <= until), now);
   const live = groupByFarm(liveDeviceAlerts(devices, thresholds));
-  const stale = freshnessAlert(farms, now, thresholds);
+  const stale = freshness ? freshnessAlert(farms, now, thresholds) : null;
   if (stale) live.unshift(stale);
-  const allGold = goldAlerts(gold, farms);
-  const active = sortAlerts([...live, ...allGold.filter((a) => a.open)]);
-  const history = sortAlerts(allGold.filter((a) => !a.open));
+  const allGold = goldAlerts(gold, farms, asOfBySeason);
+  const active = sortAlerts([...live, ...allGold.filter((a) => a.open)]).map((a) => ({ ...a, category: ruleCategory(a.rule) }));
+  const history = sortAlerts(allGold.filter((a) => !a.open)).map((a) => ({ ...a, category: ruleCategory(a.rule) }));
   return { devices, active, history, counts: countBySeverity(active) };
 }
 
