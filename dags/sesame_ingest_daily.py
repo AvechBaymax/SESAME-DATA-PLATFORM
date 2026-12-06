@@ -5,6 +5,8 @@ Runs at 23:00 UTC (06:00 in Vietnam). NASA POWER lags a few days, so the
 ingester fetches the window from 14 to 7 days ago. OpenWeatherMap is skipped
 when OWM_API_KEY is not set. OpenWeatherMap stops at Bronze: one current-weather
 snapshot a day is not a daily minimum/maximum/total, so it has no Silver table yet.
+After serving_export, supabase_sync copies the serving tables to the Supabase replica
+of the data dashboard (skipped when SUPABASE_DB_HOST is not set).
 """
 from datetime import datetime, timedelta
 
@@ -13,7 +15,7 @@ from airflow.operators.bash import BashOperator
 from airflow.utils.task_group import TaskGroup
 
 from common.farm import DEMO_FARMS
-from sesame_tasks import bronze, gold, python_module, serving_export, silver
+from sesame_tasks import bronze, gold, python_module, serving_export, silver, supabase_sync
 
 with DAG(
     dag_id="sesame_ingest_daily",
@@ -36,5 +38,5 @@ with DAG(
                              f"python -m mock_iot.owm_ingest {location}",
             ))
     # Gold also picks up the sensor readings streamed in since the last run
-    nasa >> bronze("nasa_power", "all_done") >> silver("nasa_power") >> gold() >> serving_export()
+    nasa >> bronze("nasa_power", "all_done") >> silver("nasa_power") >> gold() >> serving_export() >> supabase_sync()
     owm >> bronze("owm")  # skipped when every farm's OWM task was skipped (no key)

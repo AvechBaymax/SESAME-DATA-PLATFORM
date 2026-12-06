@@ -147,12 +147,13 @@ the Dong Xuan 2025-26 season:
 | `BINHTHUAN_03` (11.10, 107.68) | Tanh Linh | sandy loam, good | 20/12/2025 | 2 | sown late in the window |
 | `BINHTHUAN_04` (10.72, 107.72) | Ham Tan | sand, good | 05/12/2025 | 1 | dries out fast |
 
-The points are illustrative. Add a farm to `DEMO_FARMS` and both DAGs pick it up.
+The points are illustrative. Add a farm to `DEMO_FARMS` and the bootstrap and daily DAGs pick it up.
 
 | DAG | Schedule | What it does |
 | --- | --- | --- |
 | `sesame_poc_bootstrap` | manual | Per farm (one task group each): uploads the farm/season config and field plan, fetches SoilGrids and the NASA POWER weather of the season (01/11/2025 to 15/03/2026). Uploads the reference data once, loads everything into Bronze, builds Silver, then Gold |
-| `sesame_ingest_daily` | 23:00 UTC (06:00 VN) | Per farm: NASA POWER (window D-14 to D-7) into Bronze and Silver; OpenWeatherMap (skipped without `OWM_API_KEY`) into Bronze; then Gold again, with the sensor readings streamed in since |
+| `sesame_ingest_daily` | 23:00 UTC (06:00 VN) | Per farm: NASA POWER (window D-14 to D-7) into Bronze and Silver; OpenWeatherMap (skipped without `OWM_API_KEY`) into Bronze; then Gold again, with the sensor readings streamed in since; then the serving export and the Supabase copy |
+| `sesame_supabase_sync` | every 15 minutes | Copies `serving.sensor_recent` to the Supabase replica of the data dashboard (skipped without `SUPABASE_DB_HOST`) |
 
 The Spark tasks are one per source, not per farm: each loads every farm. A
 Bronze task waits for all farms' ingest tasks and then loads whatever landed,
@@ -419,5 +420,8 @@ sent to the browser. The API caches successful responses for 30 minutes.
 **Data dashboard (`/dashboard`):** a separate page that reads the `serving`
 schema copied to Supabase (farm status, water balance, sensors, alerts). Set
 `SUPABASE_URL` and `SUPABASE_ANON_KEY` (the anon key, never `service_role`) in
-Vercel; `api/config.py` passes them to the page. Setup, data flow and the alert
-rules are in [docs/dashboard.md](docs/dashboard.md).
+Vercel; `api/config.py` passes them to the page. Airflow keeps the replica up to
+date: `supabase_sync` copies every serving table after `serving_export`, and the
+`sesame_supabase_sync` DAG copies `sensor_recent` every 15 minutes (both skipped
+unless `SUPABASE_DB_HOST` and the other `SUPABASE_DB_*` values are set in `.env`).
+Setup, data flow and the alert rules are in [docs/dashboard.md](docs/dashboard.md).

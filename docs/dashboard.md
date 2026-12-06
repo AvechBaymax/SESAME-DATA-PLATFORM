@@ -8,7 +8,7 @@ Trang này tách riêng khỏi SPA OpenSesame (`web/index.html`); hai trang ch�
 ## Luồng dữ liệu
 
 ```
-Postgres local (serving)  --pg_dump-->  Supabase (schema serving)
+Postgres local (serving)  --Airflow: supabase_sync-->  Supabase (schema serving)
                                               |
                      REST /rest/v1/<bảng>  (PostgREST, header Accept-Profile: serving)
                                               |
@@ -31,6 +31,28 @@ Trang chỉ đọc: dùng **anon key** (công khai theo thiết kế, chỉ SELE
 | `alerts` | cảnh báo Gold (Spark) |
 | `season_summary` | bảng tổng kết mùa vụ |
 | `data_quality_daily` | biểu đồ bản ghi bị loại theo quy tắc DQ |
+
+## Đồng bộ lên Supabase (tự động)
+
+`src/common/sync_supabase.py` chép các bảng serving từ Postgres local lên Supabase. Airflow chạy nó ở hai chỗ:
+
+| Khi nào | Task | Chép gì |
+|---|---|---|
+| Sau `serving_export` (DAG `sesame_ingest_daily` 23:00 UTC mỗi ngày, và `sesame_poc_bootstrap`) | `supabase_sync` | cả 11 bảng |
+| Mỗi 15 phút (DAG `sesame_supabase_sync`) | `sync_sensor_recent` | chỉ `sensor_recent`, để cảnh báo trực tiếp (mất tín hiệu, pin, oxy đất) trễ tối đa 15 phút |
+
+Mỗi lần chạy:
+1. Tạo schema `serving` và các bảng còn thiếu trên Supabase. Bảng nào có cột khác định nghĩa trong
+   `lakehouse/serving.py` (platform đổi schema) thì bị xóa và tạo lại.
+2. Trong **một transaction**: `TRUNCATE` các bảng, `COPY` từ một snapshot của Postgres local, tạo lại view
+   `device_health`, `GRANT` quyền đọc cho `anon`, `authenticated`. Dashboard chỉ thấy dữ liệu cũ hoặc dữ liệu mới,
+   không bao giờ thấy bảng đang chép dở. Lỗi giữa chừng thì rollback, Supabase giữ nguyên dữ liệu cũ, task báo đỏ.
+3. So số dòng từng bảng giữa hai bên; lệch thì task báo lỗi.
+
+Task chỉ chạy khi `serving_export` thành công (không đẩy dữ liệu hỏng lên web) và tự **skip** khi chưa
+đặt `SUPABASE_DB_HOST`, nên máy không dùng Supabase vẫn chạy DAG xanh. Không cần `pg_dump` và GRANT bằng tay nữa.
+
+Chạy tay (trong container Airflow): `python -m common.sync_supabase` hoặc `python -m common.sync_supabase --tables sensor_recent`.
 
 ## Logic cảnh báo
 
@@ -67,11 +89,17 @@ Unit test: `node --test tests/web/*.test.mjs`.
 
 ## Cài đặt
 
-1. **Supabase**: dump dữ liệu theo README (mục serving). Sau đó trong SQL Editor:
-   ```sql
-   grant usage on schema serving to anon, authenticated;
-   grant select on all tables in schema serving to anon, authenticated;
+1. **Supabase → Airflow**: thêm vào `.env` ở thư mục gốc (lấy từ Supabase → Connect → *Session pooler*;
+   mật khẩu là mật khẩu database, không phải API key; `.env` không bao giờ được commit):
    ```
+   SUPABASE_DB_HOST=aws-0-<region>.pooler.supabase.com
+   SUPABASE_DB_PORT=5432
+   SUPABASE_DB_USER=postgres.<project-ref>
+   SUPABASE_DB_PASSWORD=<mật khẩu database>
+   ```
+   rồi `docker compose --env-file .env -f infrastructure/docker/docker-compose.yml up -d --force-recreate`.
+   Trong Airflow UI bật (unpause) DAG `sesame_supabase_sync`, và trigger `sesame_ingest_daily` một lần để chép đủ 11 bảng
+   (hoặc chạy tay `python -m common.sync_supabase` trong container scheduler).
    Settings → Data API → *Exposed schemas*: thêm `serving`. Nếu bảng bật RLS (`relrowsecurity`) thì thêm policy
    `create policy read_all on serving.<bảng> for select to anon using (true);`, nếu không API trả `[]`.
 2. **Vercel** → Project → Settings → Environment Variables, thêm cho Production và Preview:

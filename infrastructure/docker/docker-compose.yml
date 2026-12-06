@@ -57,6 +57,11 @@ x-airflow-common: &airflow-common
     KAFKA_BROKER: kafka:29092
     OWM_API_KEY: ${OWM_API_KEY:-}
     WEB_DB_PASSWORD: ${WEB_DB_PASSWORD:-web_app_dev}
+    # Supabase replica of the data dashboard (common.sync_supabase); empty = sync skipped
+    SUPABASE_DB_HOST: ${SUPABASE_DB_HOST:-}
+    SUPABASE_DB_PORT: ${SUPABASE_DB_PORT:-5432}
+    SUPABASE_DB_USER: ${SUPABASE_DB_USER:-}
+    SUPABASE_DB_PASSWORD: ${SUPABASE_DB_PASSWORD:-}
   volumes:
     - ../../dags:/opt/airflow/dags
     - ../../logs:/opt/airflow/logs
