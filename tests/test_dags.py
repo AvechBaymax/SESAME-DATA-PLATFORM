@@ -71,3 +71,20 @@ def test_daily_dag_takes_nasa_to_silver(dagbag):
     assert upstream(dag, "silver_nasa_power") == {"bronze_nasa_power"}
     assert "silver_owm" not in dag.task_ids
     assert len(upstream(dag, "bronze_nasa_power")) == len(upstream(dag, "bronze_owm")) >= 3
+
+
+def test_supabase_sync_follows_serving_export(dagbag):
+    for dag_id in ("sesame_poc_bootstrap", "sesame_ingest_daily"):
+        dag = dagbag.dags[dag_id]
+        assert upstream(dag, "supabase_sync") == {"serving_export"}
+        assert dag.get_task("supabase_sync").trigger_rule == "all_success"   # never copy a failed export
+        assert dag.get_task("supabase_sync").bash_command == "python -m common.sync_supabase"
+
+
+def test_sensor_recent_is_copied_every_15_minutes(dagbag):
+    dag = dagbag.dags["sesame_supabase_sync"]
+    assert dag.schedule_interval == "*/15 * * * *"
+    assert dag.max_active_runs == 1 and not dag.catchup
+    task = dag.get_task("sync_sensor_recent")
+    assert task.bash_command == "python -m common.sync_supabase --tables sensor_recent"
+    assert task.skip_on_exit_code == [99]

@@ -3,6 +3,8 @@
 Python scripts run in the Airflow container (src/ is on PYTHONPATH); Spark jobs
 are submitted to the cluster with the driver in the scheduler container.
 """
+from datetime import timedelta
+
 from airflow.operators.bash import BashOperator
 from airflow.providers.apache.spark.operators.spark_submit import SparkSubmitOperator
 
@@ -62,3 +64,19 @@ def gold():
 def serving_export():
     """Refresh the Postgres serving tables the web app reads (after gold_build)."""
     return spark_job("serving_export", "gold_to_serving.py")
+
+
+def supabase_sync(tables=(), task_id="supabase_sync"):
+    """Copy serving tables to the Supabase replica of the data dashboard (common.sync_supabase).
+
+    Skipped (exit code 99) when SUPABASE_DB_HOST is not set, so the DAGs stay green
+    on a machine without Supabase. Runs only after a successful serving_export: a
+    failed export must not overwrite good data on the dashboard.
+    """
+    args = f"--tables {' '.join(tables)}" if tables else ""
+    return BashOperator(
+        task_id=task_id,
+        bash_command=f"python -m common.sync_supabase {args}".strip(),
+        retries=2,
+        retry_delay=timedelta(minutes=2),
+    )
