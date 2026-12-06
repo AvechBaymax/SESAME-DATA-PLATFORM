@@ -2,6 +2,7 @@
 
   GET  /api/monitor?days=7|30   Earth Engine data + rules for the season
   GET  /api/evaluate            list of test scenarios
+  GET  /api/config              Supabase URL + anon key for /dashboard (env SUPABASE_URL, SUPABASE_ANON_KEY)
   POST /api/evaluate            rules on a scenario or posted context
 
 Run from anywhere:  python3 web/local_server.py [--port 8765]
@@ -15,6 +16,7 @@ WEB_DIR = os.path.dirname(os.path.abspath(__file__))
 REPOSITORY_ROOT = os.path.dirname(WEB_DIR)
 sys.path.insert(0, REPOSITORY_ROOT)
 
+from api.config import dashboard_config, write_config  # noqa: E402
 from api.evaluate import handle_post, load_scenarios, write_json  # noqa: E402
 from api.monitor import handle_request  # noqa: E402
 
@@ -33,6 +35,11 @@ class LocalHandler(SimpleHTTPRequestHandler):
             write_json(self, status, payload)
         elif route == "/api/evaluate":
             write_json(self, 200, {"scenarios": sorted(load_scenarios())})
+        elif route == "/api/config":
+            write_config(self, *dashboard_config())
+        elif route.rstrip("/") == "/dashboard":
+            self.path = "/dashboard.html"
+            super().do_GET()
         else:
             # App routes (/farm/..., /product, /qr/...) have no file: serve the single page.
             last_segment = route.rstrip("/").rsplit("/", 1)[-1]

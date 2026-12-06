@@ -1,5 +1,5 @@
 """Serving tables stay in step with the lakehouse tables they copy."""
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 
@@ -37,6 +37,26 @@ def test_stream_moves_the_stage_without_duplicates_and_keeps_seven_days():
     assert "ON CONFLICT (device_id, ts) DO NOTHING" in insert
     assert f"interval '{serving.RECENT_DAYS} days'" in prune
     assert "sensor_recent" not in {t.name for t in serving.BATCH_TABLES}
+
+
+def test_each_writer_has_its_own_stage_table():
+    ddl = serving.ddl_statements()
+    for stage in (serving.SENSOR_STAGE, serving.SENSOR_SYNC_STAGE):
+        assert any(s.startswith(f"CREATE UNLOGGED TABLE IF NOT EXISTS {stage} (") for s in ddl)
+    insert, _ = serving.recent_upsert_sql(serving.SENSOR_SYNC_STAGE)
+    assert f"FROM {serving.SENSOR_SYNC_STAGE} " in insert
+    assert f"FROM {serving.SENSOR_STAGE} " in serving.recent_upsert_sql()[0]
+
+
+def test_recent_cutoff_matches_the_prune():
+    assert serving.recent_cutoff(datetime(2026, 3, 10)) == datetime(2026, 3, 3)
+
+
+def test_recent_gaps_reports_only_missing_rows():
+    silver = {"D1": 672, "D2": 672, "D3": 10}
+    served = {"D1": 672, "D2": 600, "D4": 5}         # D3 absent, D4 newer than Silver: fine
+    assert serving.recent_gaps(silver, served) == {"D2": 72, "D3": 10}
+    assert serving.recent_gaps({"D1": 3}, {"D1": 5}) == {}
 
 
 def test_jdbc_settings_come_from_the_environment(monkeypatch):
