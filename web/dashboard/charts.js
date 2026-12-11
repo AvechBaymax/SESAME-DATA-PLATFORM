@@ -1,6 +1,8 @@
 // Chart.js wrappers. One axis per chart, thin marks, a crosshair tooltip on lines,
 // per-bar tooltips on bars, fixed categorical order (blue, orange, aqua, yellow).
 
+import { capitalize, deviceName, dqRuleLabel } from "./labels.js";
+
 export const SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600"];
 const INK = "#0f1b33";
 const INK_2 = "#5c6b82";
@@ -164,7 +166,7 @@ export function depletionChart(rows, markerDate = null) {
       labels: rows.map((r) => r.date),
       datasets: [
         { label: "Thiếu hụt (% TAW)", ...line(rows.map((r) => r.depletion_pct_taw), SERIES[0]) },
-        { label: "Ngưỡng RAW (% TAW)", ...line(raw, REFERENCE, { dash: [5, 4] }) },
+        { label: "Ngưỡng thiếu nước (% TAW)", ...line(raw, REFERENCE, { dash: [5, 4] }) },
       ],
     },
     options: baseOptions({
@@ -214,7 +216,7 @@ export function waterChart(rows, markerDate = null) {
 // Soil moisture per device over the last 7 days of readings. x is epoch ms on a linear scale
 // (no date adapter needed).
 export function vwcChart(readings, deviceIds) {
-  if (!readings.length) return empty("c-vwc", "Chưa có bản ghi cảm biến (sensor_recent) cho thửa này.");
+  if (!readings.length) return empty("c-vwc", "Chưa có bản ghi cảm biến cho thửa này.");
   empty("c-vwc", null);
   const last = Math.max(...readings.map((r) => Date.parse(r.ts)));
   const from = last - 7 * 86400000;
@@ -233,7 +235,7 @@ export function vwcChart(readings, deviceIds) {
     return out;
   };
   const datasets = deviceIds.slice(0, SERIES.length).map((id, i) => ({
-    label: id,
+    label: capitalize(deviceName(id)),
     ...line(points(id), SERIES[i]),
     tension: 0,
     spanGaps: false,
@@ -243,7 +245,7 @@ export function vwcChart(readings, deviceIds) {
     return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   };
   const options = baseOptions({
-    yTitle: "VWC %",
+    yTitle: "Độ ẩm đất (%)",
     mode: "nearest",
     tooltipTitle: (items) => time(items[0].parsed.x),
     tooltipLabel: (item) => ` ${fmt(item.parsed.y)} % — ${item.dataset.label}`,
@@ -283,7 +285,7 @@ export function qualityChart(rows) {
   return draw("c-quality", {
     type: "bar",
     data: {
-      labels: entries.map(([rule]) => rule),
+      labels: entries.map(([rule]) => dqRuleLabel(rule)),
       datasets: [{ label: "Bản ghi bị loại", data: entries.map(([, n]) => n), backgroundColor: SERIES[0],
         borderRadius: { topRight: 4, bottomRight: 4 }, borderSkipped: "left", barPercentage: 0.7 }],
     },

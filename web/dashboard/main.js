@@ -9,6 +9,7 @@ import {
   buildAlerts, CATEGORY_LABEL, formatDuration, LIVE_THRESHOLDS, newAlerts, RULES, ruleLabel, SEVERITY_LABEL, SOURCE_LABEL,
 } from "./alerts.js";
 import { bySeason, cropSituation, farmStateAt } from "./crop.js";
+import { capitalize, deviceName, farmName, humanizeIds, plotName } from "./labels.js";
 import { depletionChart, qualityChart, vwcChart, waterChart } from "./charts.js";
 
 const REFRESH_MS = 5 * 60 * 1000;
@@ -81,12 +82,6 @@ function dateTime(iso) {
   return `${d.toLocaleDateString("vi-VN")} ${d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}`;
 }
 
-function farmName(farmId) {
-  if (!farmId) return "Toàn hệ thống";
-  const suffix = String(farmId).split("_").pop();
-  return /^\d+$/.test(suffix) ? `Nông trại ${suffix}` : farmId;
-}
-
 function statusOf(farm) {
   return STATUS[farm?.status_color] ? farm.status_color : "none";
 }
@@ -116,7 +111,8 @@ function sevBadge(severity) {
 }
 
 function alertItem(a) {
-  const where = [a.farm_id ? farmName(a.farm_id) : "Toàn hệ thống", a.plot_id, (a.devices || []).length > 1 ? `${a.devices.length} thiết bị` : a.device_id]
+  const where = [a.farm_id ? farmName(a.farm_id) : "Toàn hệ thống", a.plot_id && plotName(a.plot_id),
+    (a.devices || []).length > 1 ? `${a.devices.length} cảm biến` : a.device_id && deviceName(a.device_id)]
     .filter(Boolean).map(esc).join(" · ");
   const period = a.source === "gold"
     ? `${date(a.start_date)} → ${date(a.end_date)} · ${num(a.days)} ngày${a.ongoing ? " · đang tiếp diễn" : ""}`
@@ -128,7 +124,7 @@ function alertItem(a) {
     ${sevBadge(a.severity)}
     <div class="d-alert-body">
       <div class="d-alert-top"><strong>${esc(ruleLabel(a.rule))}</strong><span class="d-src">${esc(SOURCE_LABEL[a.source] || a.source)}</span>${measure}</div>
-      <p>${esc(a.message)}</p>
+      <p>${esc(humanizeIds(a.message))}</p>
       <span class="d-meta">${where} · ${period}${a.source === "gold" && a.start_date
         ? ` · <button type="button" class="d-link" data-day="${esc(a.start_date)}">Xem ngày này</button>` : ""}</span>
     </div>
@@ -138,15 +134,14 @@ function alertItem(a) {
 function renderRules() {
   const th = LIVE_THRESHOLDS;
   const rows = Object.entries(RULES).map(([id, r]) => `<tr>
-      <td><strong>${esc(r.label)}</strong><br><code>${esc(id)}</code></td>
+      <td><strong>${esc(r.label)}</strong></td>
       <td>${esc(SOURCE_LABEL[r.source])}</td>
       <td class="d-wrap">${esc(r.logic)}</td></tr>`).join("");
-  return `<p class="d-note">Cảnh báo <strong>Gold</strong> do Spark tính mỗi ngày (<code>src/lakehouse/alerts.py</code>) và được coi là
-    <em>đang mở</em> khi đợt cảnh báo chạm ngày hiện tại của vụ (<code>farm_status.as_of_date</code>) hoặc còn tiếp diễn.
-    Cảnh báo <strong>trực tiếp</strong> được kiểm tra trên trình duyệt mỗi lần làm mới (${REFRESH_MS / 60000} phút/lần)
-    từ bản ghi mới nhất của từng thiết bị; thiết bị đã mất tín hiệu chỉ báo một cảnh báo mất tín hiệu.
-    Ngưỡng nằm trong <code>web/dashboard/alerts.js</code> (mất tín hiệu ${th.offlineWarnMinutes} phút, pin ${th.batteryWarnPct} %,
-    dữ liệu cũ ${th.staleWarnHours} giờ…).</p>
+  return `<p class="d-note">Cảnh báo <strong>phân tích hằng ngày</strong> được tính mỗi ngày từ cân bằng nước của từng thửa và
+    được coi là <em>đang mở</em> khi đợt cảnh báo chạm ngày đang xem hoặc còn tiếp diễn.
+    Cảnh báo <strong>thời gian thực</strong> được kiểm tra mỗi lần làm mới (${REFRESH_MS / 60000} phút/lần) từ bản ghi
+    mới nhất của từng cảm biến; cảm biến đã mất tín hiệu chỉ báo một cảnh báo mất tín hiệu
+    (mất tín hiệu sau ${th.offlineWarnMinutes} phút, pin dưới ${th.batteryWarnPct} %, dữ liệu cũ sau ${th.staleWarnHours} giờ…).</p>
     <div class="table-scroll"><table class="farm-table d-table"><thead><tr><th>Quy tắc</th><th>Nguồn</th><th>Điều kiện</th></tr></thead>
     <tbody>${rows}</tbody></table></div>`;
 }
@@ -234,9 +229,9 @@ function renderFarmList() {
     const dep = f.depletion_pct_taw;
     return `<li><button type="button" class="d-farm ${f.farm_id === state.selected ? "selected" : ""}" data-farm="${esc(f.farm_id)}" aria-pressed="${f.farm_id === state.selected}">
       <span class="d-farm-top"><strong>${esc(farmName(f.farm_id))}</strong>${pill(statusOf(f))}</span>
-      <span class="d-farm-meta">${esc(STAGE[f.stage] || f.stage || "—")} · DAS ${num(f.das)} · ${num(f.open_alerts)} cảnh báo mở</span>
+      <span class="d-farm-meta">${esc(STAGE[f.stage] || f.stage || "—")} · ngày ${num(f.das)} sau gieo · ${num(f.open_alerts)} cảnh báo mở</span>
       <span class="d-dep"><span class="progress"><span style="width:${Math.min(100, dep || 0)}%"></span></span>
-      <small>Thiếu hụt ${num(dep)} % TAW · VWC ${num(f.vwc_mean_pct, 1)} %</small></span>
+      <small>Thiếu hụt ${num(dep)} % TAW · độ ẩm đất ${num(f.vwc_mean_pct, 1)} %</small></span>
     </button></li>`;
   }).join("") || '<li class="d-empty">Chưa có dữ liệu farm_status.</li>';
 
@@ -287,7 +282,7 @@ function renderSeason(farm, season) {
   const stages = typeof season.stages === "string" ? JSON.parse(season.stages) : (season.stages || []);
   const total = season.season_length_days || stages.at(-1)?.das_end || 1;
   const das = Math.min(farm?.das ?? season.today_das ?? 0, total);
-  const bar = stages.map((s) => `<span style="width:${(100 * (s.das_end - s.das_start)) / total}%;background:${STAGE_COLOR[s.stage] || "#b5d6f3"}" title="${esc(STAGE[s.stage] || s.stage)}: DAS ${s.das_start}–${s.das_end}"></span>`).join("");
+  const bar = stages.map((s) => `<span style="width:${(100 * (s.das_end - s.das_start)) / total}%;background:${STAGE_COLOR[s.stage] || "#b5d6f3"}" title="${esc(STAGE[s.stage] || s.stage)}: ngày ${s.das_start}–${s.das_end} sau gieo"></span>`).join("");
   const facts = [
     ["Giống", season.variety],
     ["Ngày gieo", date(season.planting_date)],
@@ -306,12 +301,12 @@ function renderSeason(farm, season) {
 }
 
 function renderDevices(devices) {
-  const head = "<thead><tr><th>Thiết bị</th><th>Trạng thái</th><th class=\"num\">Pin</th><th class=\"num\">RSSI</th><th class=\"num\">Phủ 24h</th><th class=\"num\">VWC</th><th class=\"num\">O₂ đất</th></tr></thead>";
+  const head = "<thead><tr><th>Cảm biến</th><th>Trạng thái</th><th class=\"num\">Pin</th><th class=\"num\">Sóng</th><th class=\"num\">Phủ 24h</th><th class=\"num\">Độ ẩm đất</th><th class=\"num\">Oxy đất</th></tr></thead>";
   const rows = devices.map((d) => {
     const offline = d.minutes_since_last > LIVE_THRESHOLDS.offlineWarnMinutes;
     const s = offline ? `<span class="status-pill status-risk">Mất tín hiệu ${esc(formatDuration(d.minutes_since_last))}</span>`
       : '<span class="status-pill status-stable">Đang gửi</span>';
-    return `<tr><td><strong>${esc(d.device_id)}</strong><small class="d-sub">cuối: ${esc(dateTime(d.last_seen_ts))}</small></td><td>${s}</td>
+    return `<tr><td><strong>${esc(capitalize(deviceName(d.device_id)))}</strong><small class="d-sub">cuối: ${esc(dateTime(d.last_seen_ts))}</small></td><td>${s}</td>
       <td class="num">${num(d.battery_pct)} %</td><td class="num">${num(d.rssi_dbm)} dBm</td><td class="num">${num(d.coverage_pct_24h)} %</td>
       <td class="num">${num(d.vwc_pct, 1)} %</td><td class="num">${num(d.soil_oxygen_pct, 1)} %</td></tr>`;
   }).join("");
@@ -325,7 +320,7 @@ function renderDetail() {
     $("#d-detail-title").textContent = "Chưa có thửa nào";
     return;
   }
-  $("#d-detail-title").textContent = `${farmName(farm.farm_id)} · ${farm.plot_id}`;
+  $("#d-detail-title").textContent = `${farmName(farm.farm_id)} · ${plotName(farm.plot_id)}`;
   $("#d-detail-status").innerHTML = pill(statusOf(farm));
   renderSeason(farm, seasons.find((s) => s.season_id === farm.season_id));
   const days = state.days.get(farm.season_id) || [];
@@ -342,8 +337,8 @@ function renderDetail() {
 function renderSummary() {
   const rows = state.data.summary.filter(inFilter);
   const head = `<thead><tr><th>Nông trại</th><th>Gieo</th><th>Thu hoạch</th><th class="num">Số ngày</th><th class="num">Mưa</th>
-    <th class="num">Tưới</th><th class="num">ETc</th><th class="num">ETa/ETc</th><th class="num">Ngày thiếu nước</th>
-    <th class="num">… lúc ra hoa</th><th class="num">Ngày ngập</th><th class="num">GDD</th></tr></thead>`;
+    <th class="num">Tưới</th><th class="num" title="ETc, mm">Cây cần</th><th class="num" title="ETa/ETc">Đáp ứng nước</th><th class="num">Ngày thiếu nước</th>
+    <th class="num">… lúc ra hoa</th><th class="num">Ngày ngập</th><th class="num" title="GDD, °C·ngày">Tích ôn</th></tr></thead>`;
   const body = rows.map((s) => `<tr data-farm="${esc(s.farm_id)}"><td><strong>${esc(farmName(s.farm_id))}</strong></td>
     <td>${date(s.planting_date)}</td><td>${date(s.harvest_date)}</td><td class="num">${num(s.days)}</td>
     <td class="num">${num(s.precip_total_mm)} mm</td><td class="num">${num(s.irrigation_total_mm)} mm</td>
@@ -447,7 +442,8 @@ function defaultDay() {
 
 function setMode(mode, day = null) {
   state.mode = mode;
-  if (mode === "date") state.day = day || state.day || defaultDay();
+  // before the first load there is nothing to pick a default day from; refresh() picks it then
+  if (mode === "date") state.day = day || state.day || (state.data ? defaultDay() : null);
   $("#d-mode").value = mode;
   $("#d-date-wrap").hidden = mode !== "date";
   if (state.day) $("#d-date").value = state.day;
@@ -498,6 +494,7 @@ async function refresh() {
     state.errors = errors;
     const dates = data.daily.map((d) => d.date).sort();
     if (dates.length) { $("#d-date").min = dates[0]; $("#d-date").max = dates.at(-1); }
+    if (state.mode === "date" && !state.day) { state.day = defaultDay(); $("#d-date").value = state.day; }
     compute();
     if (!state.selected || !data.farms.some((f) => f.farm_id === state.selected)) {
       state.selected = state.farm || sortedFarms()[0]?.farm_id || null;

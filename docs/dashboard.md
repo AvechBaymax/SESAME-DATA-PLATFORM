@@ -16,6 +16,7 @@ Trình duyệt: /dashboard  --GET /api/config-->  Vercel function api/config.py 
              web/dashboard/api.js    tải các bảng, tự phân trang 1000 dòng/lần
              web/dashboard/alerts.js quyết định cảnh báo nào đang mở (logic thuần, có unit test)
              web/dashboard/crop.js   tình hình cây trồng và lời khuyên tại một ngày (logic thuần, có unit test)
+             web/dashboard/labels.js tên dễ đọc thay cho mã: nông trại, thửa, cảm biến, lý do loại bản ghi (có unit test)
              web/dashboard/charts.js biểu đồ Chart.js
              web/dashboard/main.js   gắn dữ liệu vào giao diện, tự làm mới 5 phút/lần
 ```
@@ -163,3 +164,18 @@ Unit test: `node --test tests/web/*.test.mjs`.
 
 **Chạy local:** `SUPABASE_URL=... SUPABASE_ANON_KEY=... python3 web/local_server.py` rồi mở
 `http://localhost:8765/dashboard`.
+
+## Tên hiển thị
+
+Trang không hiện tên biến hay mã nội bộ; `web/dashboard/labels.js` đổi chúng sang tên thường:
+
+| Mã lưu trong serving | Hiển thị |
+|---|---|
+| `BINHTHUAN_01` | Nông trại 01 |
+| `BINHTHUAN_01_P01` | thửa 1 |
+| `SN_BINHTHUAN_01_P01_02` | cảm biến 2 (thửa khác 1: "thửa 2 · cảm biến 1"); nhiều cảm biến: "cảm biến 1, 2" |
+| `data_quality_daily.dq_rule` (`valid_json`, `required_fields`, `vwc_pct 0-60`...) | lý do loại bản ghi: "Bản tin hỏng, không đọc được", "Thiếu trường bắt buộc", "Độ ẩm đất ngoài 0–60 %"... |
+| nguồn cảnh báo `gold` / `live` / `pipeline` | Phân tích hằng ngày / Thời gian thực / Đồng bộ dữ liệu |
+
+Mã cảm biến và mã thửa nằm trong câu cảnh báo do pipeline viết cũng được đổi khi hiển thị. Một quy tắc DQ mới
+chưa có trong `DQ_RULE_LABEL` sẽ hiện nguyên tên cho tới khi được thêm nhãn.
