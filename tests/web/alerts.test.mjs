@@ -95,7 +95,7 @@ test("groupByFarm merges the same rule on one farm and reports the worst value",
   assert.deepEqual(f1.devices, ["D1", "D2"]);
   assert.equal(f1.value, 3000);
   assert.equal(f1.id, "live:device_offline:F1:critical");
-  assert.match(f1.message, /^2 thiết bị \(D1, D2\) không gửi dữ liệu 2 ngày/);
+  assert.match(f1.message, /^D1, D2 không gửi dữ liệu 2 ngày/);
   assert.equal(grouped.find((a) => a.farm_id === "F2").device_id, "D3");
 });
 

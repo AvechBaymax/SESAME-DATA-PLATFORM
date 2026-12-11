@@ -9,6 +9,8 @@
 //      these catch a dead device or a stopped pipeline within minutes.
 // Thresholds that copy a platform rule name it; the others are marked as assumptions.
 
+import { capitalize, deviceList, deviceName, plotName } from "./labels.js";
+
 export const SEVERITIES = ["info", "warning", "critical"]; // ascending
 
 export const SEVERITY_LABEL = { critical: "Nghiêm trọng", warning: "Cảnh báo", info: "Thông tin" };
@@ -33,18 +35,18 @@ export const RULES = {
     logic: "Không có bản ghi mới quá 60 phút (cảnh báo) hoặc 24 giờ (nghiêm trọng)" },
   battery_low: { source: "live", label: "Pin yếu",
     logic: "Pin ở bản ghi mới nhất < 20 % (cảnh báo) hoặc < 10 % (nghiêm trọng)" },
-  weak_signal: { source: "live", label: "Sóng yếu", logic: "RSSI ở bản ghi mới nhất < −110 dBm" },
+  weak_signal: { source: "live", label: "Sóng yếu", logic: "Cường độ sóng ở bản ghi mới nhất < −110 dBm" },
   waterlog_now: { source: "live", label: "Oxy đất thấp (ngập)",
-    logic: "Oxy trong đất ở bản ghi mới nhất < 10 % (cùng ngưỡng rule waterlogging của Gold)" },
+    logic: "Oxy trong đất ở bản ghi mới nhất < 10 % (cùng ngưỡng với cảnh báo ngập úng hằng ngày)" },
   coverage_low: { source: "live", label: "Gửi thiếu dữ liệu",
     logic: "Số bản ghi trong 24 giờ trước bản ghi cuối < 50 % số bản ghi mong đợi" },
   data_stale: { source: "pipeline", label: "Dữ liệu serving cũ",
-    logic: "farm_status cập nhật cách đây > 36 giờ (cảnh báo) hoặc > 72 giờ (nghiêm trọng): DAG hằng ngày có thể đã dừng" },
+    logic: "Dữ liệu cập nhật cách đây > 36 giờ (cảnh báo) hoặc > 72 giờ (nghiêm trọng): lần chạy hằng ngày có thể đã dừng" },
   // Gold (Spark), see src/lakehouse/alerts.py
-  drought_flowering: { source: "gold", label: "Thiếu nước lúc ra hoa", logic: "Giai đoạn giữa vụ và Ks < 1" },
-  water_stress: { source: "gold", label: "Thiếu nước", logic: "Ngoài giữa vụ và Ks < 1" },
+  drought_flowering: { source: "gold", label: "Thiếu nước lúc ra hoa", logic: "Đang ra hoa và nước vùng rễ đã cạn quá ngưỡng thiếu nước" },
+  water_stress: { source: "gold", label: "Thiếu nước", logic: "Ngoài giai đoạn ra hoa, nước vùng rễ đã cạn quá ngưỡng thiếu nước" },
   waterlogging: { source: "gold", label: "Ngập úng", logic: "Oxy đất thấp nhất trong ngày < 10 %" },
-  heavy_rain_flowering: { source: "gold", label: "Mưa lớn lúc ra hoa", logic: "Giữa vụ và mưa ≥ 30 mm/ngày" },
+  heavy_rain_flowering: { source: "gold", label: "Mưa lớn lúc ra hoa", logic: "Đang ra hoa và mưa ≥ 30 mm/ngày" },
   heat_stress: { source: "gold", label: "Nắng nóng", logic: "Nhiệt độ tối đa ≥ 35 °C" },
   low_sensor_coverage: { source: "gold", label: "Thiếu dữ liệu cảm biến", logic: "Độ phủ bản ghi trong ngày < 50 %" },
   rain_harvest_window: { source: "gold", label: "Mưa lúc thu hoạch", logic: "Mưa ≥ 10 mm/ngày trong khung thu hoạch" },
@@ -52,7 +54,7 @@ export const RULES = {
   operation_overdue: { source: "gold", label: "Quá hạn canh tác", logic: "Quá 3 ngày chưa ghi nhận thực hiện" },
 };
 
-export const SOURCE_LABEL = { live: "Trực tiếp", pipeline: "Pipeline", gold: "Gold (Spark)" };
+export const SOURCE_LABEL = { live: "Thời gian thực", pipeline: "Đồng bộ dữ liệu", gold: "Phân tích hằng ngày" };
 
 // Two groups in the alert centre: what happens to the crop, and what happens to the devices and data.
 const DEVICE_RULES = new Set(["device_offline", "battery_low", "weak_signal", "coverage_low", "low_sensor_coverage", "data_stale"]);
@@ -119,11 +121,11 @@ export function deviceHealth(readings, now = new Date()) {
 
 // Message of each live rule. `who` is one device id or "2 thiết bị (A, B)" once grouped.
 const LIVE_MESSAGES = {
-  device_offline: (who, v, a) => `${who} không gửi dữ liệu ${formatDuration(v)} (bản ghi cuối ${a.since.slice(0, 16).replace("T", " ")} UTC).`,
+  device_offline: (who, v, a) => `${capitalize(who)} không gửi dữ liệu ${formatDuration(v)} (bản ghi cuối ${a.since.slice(0, 16).replace("T", " ")} UTC).`,
   battery_low: (who, v) => `Pin ${who} còn ${round(v)} %. Thay pin trước khi nút tắt.`,
   weak_signal: (who, v) => `Sóng ${who} yếu (${v} dBm). Kiểm tra ăng-ten hoặc vị trí gateway.`,
-  waterlog_now: (who, v, a) => `Oxy trong đất tại ${a.plot_id} xuống ${round(v, 1)} % (${who}). Nguy cơ ngập úng: khơi rãnh thoát nước.`,
-  coverage_low: (who, v) => `${who} chỉ gửi ${round(v, 1)} % số bản ghi mong đợi trong 24 giờ qua.`,
+  waterlog_now: (who, v, a) => `Oxy trong đất tại ${plotName(a.plot_id)} xuống ${round(v, 1)} % (${who}). Nguy cơ ngập úng: khơi rãnh thoát nước.`,
+  coverage_low: (who, v) => `${capitalize(who)} chỉ gửi ${round(v, 1)} % số bản ghi mong đợi trong 24 giờ qua.`,
 };
 // For a group of devices, the alert reports the worst value: the longest silence, the lowest battery...
 const WORST = { device_offline: Math.max, battery_low: Math.min, weak_signal: Math.min, waterlog_now: Math.min, coverage_low: Math.min };
@@ -143,7 +145,7 @@ function liveAlert(rule, severity, device, value, threshold, unit) {
     threshold,
     unit,
   };
-  alert.message = LIVE_MESSAGES[rule](`thiết bị ${device.device_id}`, value, alert);
+  alert.message = LIVE_MESSAGES[rule](deviceName(device.device_id), value, alert);
   return alert;
 }
 
@@ -199,7 +201,7 @@ export function groupByFarm(alerts) {
       value,
       since: group.map((a) => a.since).sort()[0],
     };
-    merged.message = LIVE_MESSAGES[first.rule](`${devices.length} thiết bị (${devices.join(", ")})`, value, merged);
+    merged.message = LIVE_MESSAGES[first.rule](deviceList(devices), value, merged);
     return merged;
   });
 }
@@ -224,7 +226,7 @@ export function freshnessAlert(farms, now = new Date(), th = LIVE_THRESHOLDS) {
     value: round(hours),
     threshold: severity === "critical" ? th.staleCriticalHours : th.staleWarnHours,
     unit: "giờ",
-    message: `Dữ liệu serving cập nhật lần cuối cách đây ${formatDuration(hours * 60)}. Kiểm tra DAG sesame_ingest_daily và bước serving_export.`,
+    message: `Dữ liệu cập nhật lần cuối cách đây ${formatDuration(hours * 60)}. Kiểm tra lần chạy hằng ngày trên Airflow.`,
   };
 }
 
